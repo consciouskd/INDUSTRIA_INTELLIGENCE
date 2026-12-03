@@ -1,0 +1,37 @@
+@import "tailwindcss";
+
+:root {
+  /* Light-first industrial-editorial surfaces */
+  --bg-canvas: #f8f7f4;
+  --bg-surface: #ffffff;
+  --bg-subtle: #f1efe9;
+  --border-hairline: #e2dfd7;
+  --text-primary: #17191c;
+  --text-secondary: #4e5560;
+  --text-muted: #6e7682;
+
+  /* Semantic intelligence palette (always paired with labels/icons) */
+  --semantic-import-exposure: #b45309;
+  --semantic-validated: #166534;
+  --semantic-emerging: #1d4ed8;
+  --semantic-env-impact: #0f766e;
+  --semantic-risk: #b91c1c;
+  --semantic-freshness: #475569;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+}
+
+body {
+  background-color: var(--bg-canvas);
+  color: var(--text-primary);
+  font-feature-settings: "cv02", "cv03", "cv04", "cv11";
+}

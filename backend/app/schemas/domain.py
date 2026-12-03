@@ -1,0 +1,285 @@
+"""Canonical Pydantic v2 domain contracts aligned with Specification v1.1."""
+
+from datetime import date, datetime
+from typing import Literal
+
+from pydantic import BaseModel, Field
+
+ClaimType = Literal[
+    "official_statistic",
+    "company_claim",
+    "research_result",
+    "estimate",
+    "assumption",
+    "forecast",
+    "analyst_judgement",
+]
+
+FindingStatus = Literal[
+    "new",
+    "needs_validation",
+    "validated",
+    "rejected",
+    "superseded",
+]
+
+ScaleTier = Literal["laboratory", "pilot", "demonstration", "commercial", "unknown"]
+
+Cadence = Literal["daily", "weekly", "monthly", "annual", "ad_hoc"]
+
+FreshnessState = Literal["fresh", "stale_data", "unknown"]
+
+EntityType = Literal[
+    "hs_code",
+    "material",
+    "product",
+    "process_route",
+    "facility_cluster",
+    "company",
+    "policy_instrument",
+]
+
+OpportunityDimensionKey = Literal[
+    "market_demand_growth",
+    "profitability_potential",
+    "technology_advantage",
+    "import_substitution_potential",
+    "environmental_impact",
+    "manufacturing_feasibility",
+    "export_potential",
+    "capital_efficiency",
+    "government_support",
+]
+
+
+class SourceRecordSchema(BaseModel):
+    """Canonical source provenance record."""
+
+    source_id: str
+    canonical_url: str
+    title: str
+    publisher: str
+    source_type: str
+    cadence: Cadence = "monthly"
+    publication_date: date | None = None
+    retrieved_at: datetime
+    content_hash: str | None = None
+    license_notes: str | None = None
+    quality_tier: Literal["primary_official", "peer_reviewed", "industry_filing", "secondary"] = (
+        "primary_official"
+    )
+    limitations: str = ""
+    freshness: FreshnessState = "fresh"
+
+
+class CanonicalEntitySchema(BaseModel):
+    """Canonical domain entity with alias list for deduplication."""
+
+    entity_id: str
+    entity_type: EntityType
+    canonical_name: str
+    canonical_code: str | None = None
+    aliases: list[str] = Field(default_factory=list)
+
+
+class FindingConflictSchema(BaseModel):
+    """Explicit side-by-side record of conflicting claims."""
+
+    conflicting_finding_id: str
+    summary: str
+    source_title: str
+    claim_value: str | None = None
+
+
+class EvidenceFindingSchema(BaseModel):
+    """Standard structured research finding emitted by agents or curated fixtures."""
+
+    finding_id: str
+    agent_id: str
+    run_id: str
+    title: str
+    summary: str
+    category: str
+    geography: str = "India"
+    entity_ids: list[str] = Field(default_factory=list)
+    claim_type: ClaimType
+    claim: str
+    value: float | str | None = None
+    unit: str | None = None
+    period: str | None = None
+    event_date: date | None = None
+    source_id: str
+    source_url: str
+    source_title: str
+    publisher: str
+    publication_date: date | None = None
+    retrieved_at: datetime
+    evidence_excerpt_or_location: str
+    source_quality: str
+    confidence_score: float = Field(ge=0.0, le=1.0)
+    confidence_rationale: str
+    limitations: str
+    conflicts: list[FindingConflictSchema] = Field(default_factory=list)
+    next_validation_step: str
+    status: FindingStatus = "needs_validation"
+    freshness: FreshnessState = "fresh"
+    is_illustrative: bool = True
+
+
+class TradeObservationSchema(BaseModel):
+    """HS-coded Indian import flow observation distinguishing China from total imports."""
+
+    observation_id: str
+    hs_code: str
+    hs_revision: str
+    commodity_name: str
+    period: str
+    origin_country: str
+    is_china: bool
+    import_value_usd: float | None = None
+    import_value_inr_crore: float | None = None
+    quantity: float | None = None
+    quantity_unit: str | None = None
+    china_share_pct: float | None = Field(default=None, ge=0.0, le=100.0)
+    yoy_growth_pct: float | None = None
+    policy_levers: list[str] = Field(default_factory=list)
+    source_id: str
+    publication_date: date | None = None
+    retrieved_at: datetime
+    is_illustrative: bool = True
+
+
+class ProcessStageSchema(BaseModel):
+    """Single stage in a material journey or recycling process route."""
+
+    stage_order: int
+    stage_name: str
+    description: str
+    recovery_yield_pct: float | None = Field(default=None, ge=0.0, le=100.0)
+    purity_pct: float | None = Field(default=None, ge=0.0, le=100.0)
+    energy_kwh_per_t: float | None = None
+    water_m3_per_t: float | None = None
+    residue_notes: str | None = None
+    unknown_metrics: list[str] = Field(default_factory=list)
+
+
+class ProcessRouteSchema(BaseModel):
+    """Competing process route with strict TRL and boundary-condition separation."""
+
+    route_id: str
+    material_name: str
+    route_name: str
+    trl_scale: ScaleTier
+    trl_level: int | None = Field(default=None, ge=1, le=9)
+    feedstock_basis: str
+    recovery_definition: str
+    stages: list[ProcessStageSchema] = Field(default_factory=list)
+    source_id: str
+    is_illustrative: bool = True
+
+
+class DimensionScoreSchema(BaseModel):
+    """Single scored dimension with evidence linkage and missing-data awareness."""
+
+    dimension: OpportunityDimensionKey
+    label: str
+    weight: float = Field(gt=0.0, le=1.0)
+    is_core: bool
+    score: float | None = Field(default=None, ge=0.0, le=100.0)
+    evidence_ids: list[str] = Field(default_factory=list)
+    rationale: str
+    has_evidence: bool
+
+
+class OpportunityScoreSchema(BaseModel):
+    """Versioned 9-dimension score separating attractiveness from confidence."""
+
+    score_model_version: str
+    calculated_at: datetime
+    status: Literal["scored", "insufficient_evidence"]
+    attractiveness_score: float | None = Field(default=None, ge=0.0, le=100.0)
+    confidence_score: float = Field(ge=0.0, le=1.0)
+    missing_core_dimensions: int
+    missing_total_dimensions: int
+    blocking_risk_flags: list[str] = Field(default_factory=list)
+    dimensions: list[DimensionScoreSchema]
+
+
+class FinancialLayerMetrics(BaseModel):
+    """Financial inputs/outputs allowing explicit None ('unknown') for missing economics."""
+
+    capex_inr_crore: float | None = None
+    steady_state_ebitda_margin_pct: float | None = None
+    gross_margin_pct: float | None = None
+    payback_years: float | None = None
+    irr_pct: float | None = None
+    power_tariff_inr_per_kwh: float | None = None
+    usd_inr_rate: float | None = None
+
+
+class FinancialScenarioSchema(BaseModel):
+    """Three-layer financial model enforcing zero fabricated economics."""
+
+    scenario_id: str
+    scenario_name: str
+    currency_basis: str = "Constant FY26 INR"
+    horizon_years: int = 10
+    sourced_benchmarks: FinancialLayerMetrics
+    user_inputs: FinancialLayerMetrics
+    deterministic_outputs: FinancialLayerMetrics
+    required_measurements: list[str] = Field(default_factory=list)
+    is_illustrative: bool = True
+
+
+class AuditEventSchema(BaseModel):
+    """Immutable audit log entry for material changes and review actions."""
+
+    event_id: str
+    entity_type: str
+    entity_id: str
+    action: str
+    actor: str
+    detail: str
+    created_at: datetime
+
+
+class OpportunitySummarySchema(BaseModel):
+    """Compact summary for Opportunity Explorer list and comparison."""
+
+    opportunity_id: str
+    title: str
+    sector: str
+    corridor: str
+    summary: str
+    primary_hs_codes: list[str]
+    trl_scale: ScaleTier
+    score_status: Literal["scored", "insufficient_evidence"]
+    attractiveness_score: float | None
+    confidence_score: float = Field(ge=0.0, le=1.0)
+    blocking_risk_flags: list[str] = Field(default_factory=list)
+    needs_human_review: bool
+    is_illustrative: bool = True
+
+
+class OpportunityDetailSchema(BaseModel):
+    """Full evidence-backed opportunity view payload."""
+
+    opportunity_id: str
+    title: str
+    sector: str
+    corridor: str
+    problem_statement: str
+    summary: str
+    primary_hs_codes: list[str]
+    trl_scale: ScaleTier
+    needs_human_review: bool
+    unknowns: list[str] = Field(default_factory=list)
+    validation_checklist: list[str] = Field(default_factory=list)
+    score: OpportunityScoreSchema
+    sources: list[SourceRecordSchema] = Field(default_factory=list)
+    findings: list[EvidenceFindingSchema] = Field(default_factory=list)
+    trade_observations: list[TradeObservationSchema] = Field(default_factory=list)
+    process_routes: list[ProcessRouteSchema] = Field(default_factory=list)
+    financial_scenarios: list[FinancialScenarioSchema] = Field(default_factory=list)
+    audit_events: list[AuditEventSchema] = Field(default_factory=list)
+    is_illustrative: bool = True

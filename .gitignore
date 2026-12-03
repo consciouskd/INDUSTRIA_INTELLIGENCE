@@ -1,0 +1,32 @@
+# Environment & Secrets
+.env
+.env.*
+!.env.example
+
+# Python / Backend
+backend/.venv/
+**/__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+
+# Node / Frontend
+frontend/node_modules/
+frontend/.next/
+frontend/out/
+frontend/tsconfig.tsbuildinfo
+frontend/next-env.d.ts
+npm-debug.log*
+pnpm-debug.log*
+
+# Local Data & Object Storage
+data/objects/
+*.db
+*.sqlite*
+
+# OS & Editor
+.DS_Store
+Thumbs.db
+*.log

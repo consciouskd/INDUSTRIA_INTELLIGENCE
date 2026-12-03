@@ -1,0 +1,232 @@
+export type ClaimType =
+  | "official_statistic"
+  | "company_claim"
+  | "research_result"
+  | "estimate"
+  | "assumption"
+  | "forecast"
+  | "analyst_judgement";
+
+export type FindingStatus =
+  | "new"
+  | "needs_validation"
+  | "validated"
+  | "rejected"
+  | "superseded";
+
+export type ScaleTier =
+  | "laboratory"
+  | "pilot"
+  | "demonstration"
+  | "commercial"
+  | "unknown";
+
+export type Cadence = "daily" | "weekly" | "monthly" | "annual" | "ad_hoc";
+
+export type FreshnessState = "fresh" | "stale_data" | "unknown";
+
+export type OpportunityDimensionKey =
+  | "market_demand_growth"
+  | "profitability_potential"
+  | "technology_advantage"
+  | "import_substitution_potential"
+  | "environmental_impact"
+  | "manufacturing_feasibility"
+  | "export_potential"
+  | "capital_efficiency"
+  | "government_support";
+
+export interface SourceRecord {
+  source_id: string;
+  canonical_url: string;
+  title: string;
+  publisher: string;
+  source_type: string;
+  cadence: Cadence;
+  publication_date: string | null;
+  retrieved_at: string;
+  content_hash: string | null;
+  license_notes: string | null;
+  quality_tier: "primary_official" | "peer_reviewed" | "industry_filing" | "secondary";
+  limitations: string;
+  freshness: FreshnessState;
+}
+
+export interface FindingConflict {
+  conflicting_finding_id: string;
+  summary: string;
+  source_title: string;
+  claim_value: string | null;
+}
+
+export interface EvidenceFinding {
+  finding_id: string;
+  agent_id: string;
+  run_id: string;
+  title: string;
+  summary: string;
+  category: string;
+  geography: string;
+  entity_ids: string[];
+  claim_type: ClaimType;
+  claim: string;
+  value: number | string | null;
+  unit: string | null;
+  period: string | null;
+  event_date: string | null;
+  source_id: string;
+  source_url: string;
+  source_title: string;
+  publisher: string;
+  publication_date: string | null;
+  retrieved_at: string;
+  evidence_excerpt_or_location: string;
+  source_quality: string;
+  confidence_score: number;
+  confidence_rationale: string;
+  limitations: string;
+  conflicts: FindingConflict[];
+  next_validation_step: string;
+  status: FindingStatus;
+  freshness: FreshnessState;
+  is_illustrative: boolean;
+}
+
+export interface TradeObservation {
+  observation_id: string;
+  hs_code: string;
+  hs_revision: string;
+  commodity_name: string;
+  period: string;
+  origin_country: string;
+  is_china: boolean;
+  import_value_usd: number | null;
+  import_value_inr_crore: number | null;
+  quantity: number | null;
+  quantity_unit: string | null;
+  china_share_pct: number | null;
+  yoy_growth_pct: number | null;
+  policy_levers: string[];
+  source_id: string;
+  publication_date: string | null;
+  retrieved_at: string;
+  is_illustrative: boolean;
+}
+
+export interface ProcessStage {
+  stage_order: number;
+  stage_name: string;
+  description: string;
+  recovery_yield_pct: number | null;
+  purity_pct: number | null;
+  energy_kwh_per_t: number | null;
+  water_m3_per_t: number | null;
+  residue_notes: string | null;
+  unknown_metrics: string[];
+}
+
+export interface ProcessRoute {
+  route_id: string;
+  material_name: string;
+  route_name: string;
+  trl_scale: ScaleTier;
+  trl_level: number | null;
+  feedstock_basis: string;
+  recovery_definition: string;
+  stages: ProcessStage[];
+  source_id: string;
+  is_illustrative: boolean;
+}
+
+export interface DimensionScore {
+  dimension: OpportunityDimensionKey;
+  label: string;
+  weight: number;
+  is_core: boolean;
+  score: number | null;
+  evidence_ids: string[];
+  rationale: string;
+  has_evidence: boolean;
+}
+
+export interface OpportunityScore {
+  score_model_version: string;
+  calculated_at: string;
+  status: "scored" | "insufficient_evidence";
+  attractiveness_score: number | null;
+  confidence_score: number;
+  missing_core_dimensions: number;
+  missing_total_dimensions: number;
+  blocking_risk_flags: string[];
+  dimensions: DimensionScore[];
+}
+
+export interface FinancialLayerMetrics {
+  capex_inr_crore: number | null;
+  steady_state_ebitda_margin_pct: number | null;
+  gross_margin_pct: number | null;
+  payback_years: number | null;
+  irr_pct: number | null;
+  power_tariff_inr_per_kwh: number | null;
+  usd_inr_rate: number | null;
+}
+
+export interface FinancialScenario {
+  scenario_id: string;
+  scenario_name: string;
+  currency_basis: string;
+  horizon_years: number;
+  sourced_benchmarks: FinancialLayerMetrics;
+  user_inputs: FinancialLayerMetrics;
+  deterministic_outputs: FinancialLayerMetrics;
+  required_measurements: string[];
+  is_illustrative: boolean;
+}
+
+export interface AuditEvent {
+  event_id: string;
+  entity_type: string;
+  entity_id: string;
+  action: string;
+  actor: string;
+  detail: string;
+  created_at: string;
+}
+
+export interface OpportunitySummary {
+  opportunity_id: string;
+  title: string;
+  sector: string;
+  corridor: string;
+  summary: string;
+  primary_hs_codes: string[];
+  trl_scale: ScaleTier;
+  score_status: "scored" | "insufficient_evidence";
+  attractiveness_score: number | null;
+  confidence_score: number;
+  blocking_risk_flags: string[];
+  needs_human_review: boolean;
+  is_illustrative: boolean;
+}
+
+export interface OpportunityDetail {
+  opportunity_id: string;
+  title: string;
+  sector: string;
+  corridor: string;
+  problem_statement: string;
+  summary: string;
+  primary_hs_codes: string[];
+  trl_scale: ScaleTier;
+  needs_human_review: boolean;
+  unknowns: string[];
+  validation_checklist: string[];
+  score: OpportunityScore;
+  sources: SourceRecord[];
+  findings: EvidenceFinding[];
+  trade_observations: TradeObservation[];
+  process_routes: ProcessRoute[];
+  financial_scenarios: FinancialScenario[];
+  audit_events: AuditEvent[];
+  is_illustrative: boolean;
+}

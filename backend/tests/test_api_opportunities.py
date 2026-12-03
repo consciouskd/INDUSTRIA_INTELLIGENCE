@@ -51,3 +51,22 @@ def test_findings_endpoint_returns_conflicting_lfp_claims() -> None:
     assert len(findings) == 2
     assert len(findings[0]["conflicts"]) == 1
     assert len(findings[1]["conflicts"]) == 1
+
+
+def test_command_centre_and_sources_endpoints() -> None:
+    sources_res = client.get("/api/v1/sources")
+    assert sources_res.status_code == 200
+    sources = sources_res.json()
+    assert len(sources) == 6
+    assert any(src["freshness"] == "stale_data" for src in sources)
+
+    cc_res = client.get("/api/v1/command-centre")
+    assert cc_res.status_code == 200
+    cc = cc_res.json()
+    assert cc["is_illustrative"] is True
+    assert cc["total_opportunities"] == 3
+    assert cc["scored_opportunities"] == 2
+    assert cc["insufficient_evidence_opportunities"] == 1
+    assert cc["conflicting_claims_count"] == 2
+    assert cc["stale_sources_count"] >= 1
+    assert len(cc["review_queue"]) >= 2

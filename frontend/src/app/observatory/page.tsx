@@ -1,0 +1,204 @@
+"use client";
+
+import { useCallback, useEffect, useMemo, useState } from "react";
+import { Activity, AlertTriangle, Database, FileWarning } from "lucide-react";
+import { AppShell } from "@/components/AppShell";
+import { FreshnessBadge } from "@/components/SemanticBadge";
+import { EmptyState, ErrorState, LoadingState } from "@/components/StateFeedback";
+import { fetchFindings, fetchSources } from "@/lib/api";
+import type { EvidenceFinding, SourceRecord } from "@/types/domain";
+
+type ObservatoryState =
+  | { kind: "loading" }
+  | { kind: "ready"; findings: EvidenceFinding[]; sources: SourceRecord[] }
+  | { kind: "error"; message: string };
+
+export default function AgentObservatoryPage() {
+  const [state, setState] = useState<ObservatoryState>({ kind: "loading" });
+  const [conflictsOnly, setConflictsOnly] = useState(false);
+  const [staleOnly, setStaleOnly] = useState(false);
+
+  const loadData = useCallback(async () => {
+    setState({ kind: "loading" });
+    try {
+      const [findings, sources] = await Promise.all([fetchFindings(), fetchSources()]);
+      setState({ kind: "ready", findings, sources });
+    } catch (error) {
+      setState({
+        kind: "error",
+        message: error instanceof Error ? error.message : "Failed to load observatory data.",
+      });
+    }
+  }, []);
+
+  useEffect(() => {
+    void loadData();
+  }, [loadData]);
+
+  const visibleFindings = useMemo(() => {
+    if (state.kind !== "ready") return [];
+    return conflictsOnly ? state.findings.filter((f) => f.conflicts.length > 0) : state.findings;
+  }, [state, conflictsOnly]);
+
+  const visibleSources = useMemo(() => {
+    if (state.kind !== "ready") return [];
+    return staleOnly ? state.sources.filter((s) => s.freshness === "stale_data") : state.sources;
+  }, [state, staleOnly]);
+
+  return (
+    <AppShell>
+      <div className="space-y-8">
+        <header className="flex flex-wrap items-end justify-between gap-4 border-b border-[var(--border-hairline)] pb-5">
+          <div className="max-w-3xl space-y-1.5">
+            <p className="text-xs font-semibold uppercase tracking-widest text-[var(--text-muted)]">
+              Agent Observatory &amp; Provenance Monitor
+            </p>
+            <h1 className="text-2xl font-semibold tracking-tight text-[var(--text-primary)]">
+              Findings, conflicting claims, and source freshness SLAs
+            </h1>
+            <p className="text-sm text-[var(--text-secondary)]">
+              Inspect structured agent outputs, side-by-side contradictions, and cadence freshness
+              gates. Scheduled agent execution activates incrementally in Phases 2 and 5.
+            </p>
+          </div>
+          <span className="inline-flex items-center gap-1.5 rounded-full border border-[var(--border-hairline)] bg-[var(--bg-surface)] px-3 py-1 text-xs font-medium text-[var(--text-secondary)]">
+            <Activity className="h-3.5 w-3.5" aria-hidden="true" />
+            Phase 1 Fixture Trail Active
+          </span>
+        </header>
+
+        {state.kind === "loading" && (
+          <LoadingState message="Loading findings and canonical source freshness..." />
+        )}
+
+        {state.kind === "error" && (
+          <ErrorState
+            title="Agent Observatory API unavailable"
+            message={state.message}
+            onRetry={() => void loadData()}
+          />
+        )}
+
+        {state.kind === "ready" && (
+          <div className="space-y-8">
+            <section aria-label="Structured findings and conflicts" className="space-y-4">
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <h2 className="flex items-center gap-2 text-base font-semibold text-[var(--text-primary)]">
+                  <FileWarning className="h-4 w-4 text-[var(--semantic-import-exposure)]" aria-hidden="true" />
+                  Structured Findings ({visibleFindings.length})
+                </h2>
+                <label className="inline-flex cursor-pointer items-center gap-2 text-xs font-medium text-[var(--text-primary)]">
+                  <input
+                    type="checkbox"
+                    checked={conflictsOnly}
+                    onChange={(e) => setConflictsOnly(e.target.checked)}
+                    className="h-4 w-4 rounded border-stone-300"
+                  />
+                  Show conflicting claims only
+                </label>
+              </div>
+
+              {visibleFindings.length === 0 ? (
+                <EmptyState
+                  title="No matching findings"
+                  description="Reset the conflict filter to view all structured findings."
+                  onReset={() => setConflictsOnly(false)}
+                />
+              ) : (
+                <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
+                  {visibleFindings.map((finding) => (
+                    <article
+                      key={finding.finding_id}
+                      className="rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-surface)] p-5 text-xs"
+                    >
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <span className="font-mono text-[11px] text-[var(--text-muted)]">
+                          agent:{finding.agent_id} · {finding.claim_type}
+                        </span>
+                        <FreshnessBadge freshness={finding.freshness} />
+                      </div>
+                      <h3 className="mt-2 text-sm font-semibold text-[var(--text-primary)]">
+                        {finding.title}
+                      </h3>
+                      <p className="mt-1 leading-relaxed text-[var(--text-secondary)]">
+                        {finding.claim}
+                      </p>
+                      <p className="mt-2 text-[11px] text-[var(--text-muted)]">
+                        Limitations: {finding.limitations}
+                      </p>
+                      {finding.conflicts.length > 0 && (
+                        <div className="mt-3 flex items-start gap-2 rounded-lg border border-amber-300 bg-amber-50 p-2.5 text-amber-950">
+                          <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                          <span>
+                            <strong>Conflict:</strong>{" "}
+                            {finding.conflicts
+                              .map((c) => `${c.claim_value} (${c.conflicting_finding_id})`)
+                              .join("; ")}
+                          </span>
+                        </div>
+                      )}
+                      <div className="mt-3 flex items-center justify-between border-t border-[var(--border-hairline)] pt-2.5 text-[11px] text-[var(--text-muted)]">
+                        <span>Next step: {finding.next_validation_step}</span>
+                        <span className="font-mono uppercase">{finding.status}</span>
+                      </div>
+                    </article>
+                  ))}
+                </div>
+              )}
+            </section>
+
+            <section aria-label="Canonical source freshness monitor" className="space-y-4">
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <h2 className="flex items-center gap-2 text-base font-semibold text-[var(--text-primary)]">
+                  <Database className="h-4 w-4 text-[var(--text-secondary)]" aria-hidden="true" />
+                  Canonical Source Freshness ({visibleSources.length})
+                </h2>
+                <label className="inline-flex cursor-pointer items-center gap-2 text-xs font-medium text-[var(--text-primary)]">
+                  <input
+                    type="checkbox"
+                    checked={staleOnly}
+                    onChange={(e) => setStaleOnly(e.target.checked)}
+                    className="h-4 w-4 rounded border-stone-300"
+                  />
+                  Show stale_data sources only
+                </label>
+              </div>
+
+              <div className="overflow-x-auto rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-surface)]">
+                <table className="w-full border-collapse text-left text-xs">
+                  <thead>
+                    <tr className="border-b border-[var(--border-hairline)] bg-[var(--bg-subtle)] text-[var(--text-muted)]">
+                      <th className="px-4 py-2.5 font-medium">Source</th>
+                      <th className="px-4 py-2.5 font-medium">Cadence</th>
+                      <th className="px-4 py-2.5 font-medium">Published</th>
+                      <th className="px-4 py-2.5 font-medium">Retrieved</th>
+                      <th className="px-4 py-2.5 font-medium">SLA Status</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-[var(--border-hairline)]">
+                    {visibleSources.map((src) => (
+                      <tr key={src.source_id}>
+                        <td className="px-4 py-3">
+                          <div className="font-medium text-[var(--text-primary)]">{src.title}</div>
+                          <div className="text-[11px] text-[var(--text-muted)]">
+                            {src.publisher} · {src.limitations}
+                          </div>
+                        </td>
+                        <td className="px-4 py-3 font-mono">{src.cadence}</td>
+                        <td className="px-4 py-3 font-mono">{src.publication_date ?? "unknown"}</td>
+                        <td className="px-4 py-3 font-mono">{src.retrieved_at.slice(0, 10)}</td>
+                        <td className="px-4 py-3">
+                          <FreshnessBadge freshness={src.freshness} />
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            </section>
+          </div>
+        )}
+      </div>
+    </AppShell>
+  );
+}

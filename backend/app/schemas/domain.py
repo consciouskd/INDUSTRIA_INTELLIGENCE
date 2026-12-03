@@ -283,3 +283,106 @@ class OpportunityDetailSchema(BaseModel):
     financial_scenarios: list[FinancialScenarioSchema] = Field(default_factory=list)
     audit_events: list[AuditEventSchema] = Field(default_factory=list)
     is_illustrative: bool = True
+
+
+class ReviewQueueItemSchema(BaseModel):
+    """Actionable review item surfaced in Command Centre and Agent Observatory."""
+
+    item_id: str
+    kind: Literal["conflict", "stale_source", "evidence_gate", "missing_economics"]
+    title: str
+    reason: str
+    target_href: str
+    severity: Literal["high", "medium", "info"]
+
+
+class CommandCentreResponse(BaseModel):
+    """Aggregated signal overview for the Phase 1 Industrial Command Centre."""
+
+    is_illustrative: bool = True
+    generated_at_utc: datetime
+    total_opportunities: int
+    scored_opportunities: int
+    insufficient_evidence_opportunities: int
+    findings_needing_review: int
+    conflicting_claims_count: int
+    stale_sources_count: int
+    review_queue: list[ReviewQueueItemSchema] = Field(default_factory=list)
+    top_import_signals: list[TradeObservationSchema] = Field(default_factory=list)
+    opportunities: list[OpportunitySummarySchema] = Field(default_factory=list)
+
+
+class CitationRefSchema(BaseModel):
+    """Clickable evidence reference returned by Research Canvas."""
+
+    finding_id: str
+    title: str
+    claim_type: ClaimType
+    claim: str
+    value: float | str | None = None
+    unit: str | None = None
+    source_id: str
+    source_title: str
+    publisher: str
+    publication_date: date | None = None
+    retrieved_at: datetime
+    opportunity_id: str | None = None
+    has_conflict: bool = False
+    is_illustrative: bool = True
+
+
+class ResearchAskRequest(BaseModel):
+    """Natural-language question scoped to the platform evidence database."""
+
+    question: str = Field(min_length=3, max_length=500)
+    opportunity_id: str | None = None
+
+
+class ResearchAskResponse(BaseModel):
+    """Evidence-backed Research Canvas response with explicit insufficiency gates."""
+
+    question: str
+    evidence_status: Literal["grounded", "insufficient_evidence"]
+    answer: str
+    citations: list[CitationRefSchema] = Field(default_factory=list)
+    conflicting_claims_detected: bool = False
+    unknowns_noted: list[str] = Field(default_factory=list)
+    provider_used: str
+    is_illustrative: bool = True
+
+
+class ResearchNoteCreate(BaseModel):
+    """Payload to create a user research note linked to pinned evidence."""
+
+    title: str = Field(min_length=2, max_length=200)
+    body: str = Field(min_length=3, max_length=2000)
+    pinned_finding_ids: list[str] = Field(default_factory=list)
+    opportunity_id: str | None = None
+
+
+class ResearchNoteSchema(BaseModel):
+    """Saved research note attached to evidence records."""
+
+    note_id: str
+    title: str
+    body: str
+    pinned_finding_ids: list[str] = Field(default_factory=list)
+    opportunity_id: str | None = None
+    created_at: datetime
+    is_illustrative: bool = True
+
+
+class PromoteCandidateRequest(BaseModel):
+    """Promote a finding into a human-review-gated opportunity candidate."""
+
+    finding_id: str
+    title: str = Field(min_length=5, max_length=300)
+    sector: str = Field(min_length=2, max_length=120)
+    rationale: str = Field(min_length=5, max_length=1000)
+
+
+class PromoteCandidateResponse(BaseModel):
+    """Result of promoting a finding into a candidate opportunity."""
+
+    candidate: OpportunitySummarySchema
+    audit_event: AuditEventSchema

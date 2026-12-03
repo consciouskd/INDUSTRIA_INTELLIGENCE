@@ -10,3 +10,4 @@ trigger: always_on
 - **Runtime vs. dev separation**: Keep Antigravity IDE customizations (`.agents/`, `AGENTS.md`) strictly separate from the ten runtime research agent modules inside the application codebase.
 - **Verification & hygiene**: Write automated unit/integration tests for calculations, schemas, scoring, and ingestion. Keep database migrations and `.env.example` synchronized with configuration changes.
 - **Milestone reporting**: Before coding a milestone, state target files and intended behaviour. Afterward, report changes, run commands, test results, limitations, and the next smallest milestone.
+- **Milestone Git checkpoints**: After verifying all tests, lints, and builds pass for a completed milestone, automatically stage, commit (clean conventional message, never `.env` or secrets), and push to `origin/main` (standing user approval). Never force-push or bypass verification.

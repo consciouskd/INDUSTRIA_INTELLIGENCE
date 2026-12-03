@@ -1,4 +1,4 @@
-"""Versioned API routes for system status and Phase 0 anchor opportunities."""
+"""Versioned API routes for system status, opportunities, findings, and Research Canvas."""
 
 from datetime import UTC, datetime
 
@@ -7,16 +7,34 @@ from fastapi import APIRouter, HTTPException, Query
 from app.core.config import get_settings
 from app.fixtures.anchor_data import (
     ANCHOR_FINDINGS,
-    ANCHOR_OPPORTUNITIES,
+    ANCHOR_SOURCES,
+    ANCHOR_TRADE_OBSERVATIONS,
     to_opportunity_summary,
 )
 from app.providers.base import get_model_provider
 from app.schemas.domain import (
+    CommandCentreResponse,
     EvidenceFindingSchema,
     OpportunityDetailSchema,
     OpportunitySummarySchema,
+    PromoteCandidateRequest,
+    PromoteCandidateResponse,
+    ResearchAskRequest,
+    ResearchAskResponse,
+    ResearchNoteCreate,
+    ResearchNoteSchema,
+    ReviewQueueItemSchema,
+    SourceRecordSchema,
 )
 from app.schemas.health import SystemStatusResponse
+from app.services.research_canvas import (
+    answer_research_question,
+    create_research_note,
+    get_all_opportunities,
+    list_research_notes,
+    promote_finding_to_candidate,
+)
+from app.services.validation import compute_freshness_state
 
 router = APIRouter()
 
@@ -46,8 +64,8 @@ def get_system_status() -> SystemStatusResponse:
 def list_opportunities(
     sector: str | None = Query(default=None, description="Optional case-insensitive sector filter"),
 ) -> list[OpportunitySummarySchema]:
-    """List illustrative Phase 0 opportunities with separated score and confidence."""
-    items = ANCHOR_OPPORTUNITIES
+    """List illustrative Phase 0/1 opportunities with separated score and confidence."""
+    items = get_all_opportunities()
     if sector:
         needle = sector.strip().casefold()
         items = [opp for opp in items if needle in opp.sector.casefold()]
@@ -61,7 +79,7 @@ def list_opportunities(
 )
 def get_opportunity_detail(opportunity_id: str) -> OpportunityDetailSchema:
     """Return full evidence, trade observations, process routes, and unknowns for an opportunity."""
-    for opp in ANCHOR_OPPORTUNITIES:
+    for opp in get_all_opportunities():
         if opp.opportunity_id == opportunity_id:
             return opp
     raise HTTPException(status_code=404, detail=f"Opportunity '{opportunity_id}' not found.")
@@ -80,3 +98,152 @@ def list_findings(
         return ANCHOR_FINDINGS
     needle = category.strip().casefold()
     return [item for item in ANCHOR_FINDINGS if item.category.casefold() == needle]
+
+
+def _hydrated_sources(now: datetime | None = None) -> list[SourceRecordSchema]:
+    current = now or datetime.now(UTC)
+    return [
+        src.model_copy(
+            update={
+                "freshness": compute_freshness_state(src.retrieved_at, src.cadence, now=current)
+            }
+        )
+        for src in ANCHOR_SOURCES
+    ]
+
+
+@router.get(
+    "/api/v1/sources",
+    response_model=list[SourceRecordSchema],
+    tags=["sources"],
+)
+def list_sources() -> list[SourceRecordSchema]:
+    """List canonical source records with live cadence-based freshness status."""
+    return _hydrated_sources()
+
+
+@router.get(
+    "/api/v1/command-centre",
+    response_model=CommandCentreResponse,
+    tags=["command-centre"],
+)
+def get_command_centre() -> CommandCentreResponse:
+    """Return Phase 1 Command Centre overview derived from canonical records."""
+    now = datetime.now(UTC)
+    sources = _hydrated_sources(now=now)
+    stale_sources = [src for src in sources if src.freshness == "stale_data"]
+    summaries = [to_opportunity_summary(opp) for opp in get_all_opportunities()]
+    conflicting_findings = [f for f in ANCHOR_FINDINGS if f.conflicts]
+    needs_review_findings = [f for f in ANCHOR_FINDINGS if f.status == "needs_validation"]
+
+    review_queue: list[ReviewQueueItemSchema] = []
+    for opp in summaries:
+        if opp.score_status == "insufficient_evidence":
+            flags = ", ".join(opp.blocking_risk_flags or ["missing_core_dimensions"])
+            review_queue.append(
+                ReviewQueueItemSchema(
+                    item_id=f"rq-gate-{opp.opportunity_id}",
+                    kind="evidence_gate",
+                    title=opp.title,
+                    reason=f"Locked to insufficient_evidence; blocking flags: {flags}",
+                    target_href=f"/opportunities/{opp.opportunity_id}",
+                    severity="high",
+                )
+            )
+    if conflicting_findings:
+        review_queue.append(
+            ReviewQueueItemSchema(
+                item_id="rq-conflict-lfp",
+                kind="conflict",
+                title="Conflicting Direct LFP lithium recovery claims (88% vs 74%)",
+                reason=(
+                    "Preserve both lab findings side-by-side until pilot mass balance resolves gap."
+                ),
+                target_href="/observatory",
+                severity="high",
+            )
+        )
+    for src in stale_sources:
+        review_queue.append(
+            ReviewQueueItemSchema(
+                item_id=f"rq-stale-{src.source_id}",
+                kind="stale_source",
+                title=src.title,
+                reason=(
+                    f"Exceeded {src.cadence} freshness SLA "
+                    f"(retrieved {src.retrieved_at.date()})."
+                ),
+                target_href="/observatory",
+                severity="medium",
+            )
+        )
+
+    return CommandCentreResponse(
+        is_illustrative=True,
+        generated_at_utc=now,
+        total_opportunities=len(summaries),
+        scored_opportunities=sum(1 for s in summaries if s.score_status == "scored"),
+        insufficient_evidence_opportunities=sum(
+            1 for s in summaries if s.score_status == "insufficient_evidence"
+        ),
+        findings_needing_review=len(needs_review_findings),
+        conflicting_claims_count=len(conflicting_findings),
+        stale_sources_count=len(stale_sources),
+        review_queue=review_queue,
+        top_import_signals=ANCHOR_TRADE_OBSERVATIONS,
+        opportunities=summaries,
+    )
+
+
+@router.post(
+    "/api/v1/research/ask",
+    response_model=ResearchAskResponse,
+    tags=["research-canvas"],
+)
+def post_research_ask(payload: ResearchAskRequest) -> ResearchAskResponse:
+    """Answer natural-language questions strictly from stored platform evidence."""
+    settings = get_settings()
+    provider = get_model_provider(settings.ai_provider)
+    return answer_research_question(
+        question=payload.question,
+        provider=provider,
+        opportunity_id=payload.opportunity_id,
+    )
+
+
+@router.get(
+    "/api/v1/research/notes",
+    response_model=list[ResearchNoteSchema],
+    tags=["research-canvas"],
+)
+def get_research_notes() -> list[ResearchNoteSchema]:
+    """List saved research notes attached to pinned findings."""
+    return list_research_notes()
+
+
+@router.post(
+    "/api/v1/research/notes",
+    response_model=ResearchNoteSchema,
+    status_code=201,
+    tags=["research-canvas"],
+)
+def post_research_note(payload: ResearchNoteCreate) -> ResearchNoteSchema:
+    """Create a research note linked to valid finding IDs."""
+    try:
+        return create_research_note(payload)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@router.post(
+    "/api/v1/research/promote-candidate",
+    response_model=PromoteCandidateResponse,
+    status_code=201,
+    tags=["research-canvas"],
+)
+def post_promote_candidate(payload: PromoteCandidateRequest) -> PromoteCandidateResponse:
+    """Promote an evidence finding into a gated, human-review-pending candidate."""
+    try:
+        return promote_finding_to_candidate(payload)
+    except ValueError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc

@@ -230,3 +230,69 @@ export interface OpportunityDetail {
   audit_events: AuditEvent[];
   is_illustrative: boolean;
 }
+
+export interface ReviewQueueItem {
+  item_id: string;
+  kind: "conflict" | "stale_source" | "evidence_gate" | "missing_economics";
+  title: string;
+  reason: string;
+  target_href: string;
+  severity: "high" | "medium" | "info";
+}
+
+export interface CommandCentreData {
+  is_illustrative: boolean;
+  generated_at_utc: string;
+  total_opportunities: number;
+  scored_opportunities: number;
+  insufficient_evidence_opportunities: number;
+  findings_needing_review: number;
+  conflicting_claims_count: number;
+  stale_sources_count: number;
+  review_queue: ReviewQueueItem[];
+  top_import_signals: TradeObservation[];
+  opportunities: OpportunitySummary[];
+}
+
+export interface CitationRef {
+  finding_id: string;
+  title: string;
+  claim_type: ClaimType;
+  claim: string;
+  value: number | string | null;
+  unit: string | null;
+  source_id: string;
+  source_title: string;
+  publisher: string;
+  publication_date: string | null;
+  retrieved_at: string;
+  opportunity_id: string | null;
+  has_conflict: boolean;
+  is_illustrative: boolean;
+}
+
+export interface ResearchAskResponse {
+  question: string;
+  evidence_status: "grounded" | "insufficient_evidence";
+  answer: string;
+  citations: CitationRef[];
+  conflicting_claims_detected: boolean;
+  unknowns_noted: string[];
+  provider_used: string;
+  is_illustrative: boolean;
+}
+
+export interface ResearchNote {
+  note_id: string;
+  title: string;
+  body: string;
+  pinned_finding_ids: string[];
+  opportunity_id: string | null;
+  created_at: string;
+  is_illustrative: boolean;
+}
+
+export interface PromoteCandidateResponse {
+  candidate: OpportunitySummary;
+  audit_event: AuditEvent;
+}

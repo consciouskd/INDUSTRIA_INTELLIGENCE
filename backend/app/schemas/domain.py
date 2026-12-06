@@ -386,3 +386,69 @@ class PromoteCandidateResponse(BaseModel):
 
     candidate: OpportunitySummarySchema
     audit_event: AuditEventSchema
+
+
+class SankeyNodeSchema(BaseModel):
+    """Node in the 5-layer Import Flow Explorer Sankey diagram."""
+
+    name: str
+    layer: Literal["origin", "hs_chapter", "product", "application", "buyer_sector"]
+    hs_code: str | None = None
+
+
+class SankeyLinkSchema(BaseModel):
+    """Directed flow edge linking adjacent Sankey layers with provenance IDs."""
+
+    source: str
+    target: str
+    value: float = Field(gt=0.0, description="Import flow value in USD millions")
+    china_share_pct: float | None = Field(default=None, ge=0.0, le=100.0)
+    hs_code: str
+    hs_revision: str
+    observation_ids: list[str] = Field(default_factory=list)
+    source_id: str
+
+
+class ImportFlowResponse(BaseModel):
+    """Aggregated trade observations and ECharts Sankey structure with provenance."""
+
+    period: str
+    available_periods: list[str] = Field(default_factory=list)
+    available_hs_codes: list[str] = Field(default_factory=list)
+    total_india_imports_usd_million: float
+    china_imports_usd_million: float
+    china_dependency_pct: float | None = Field(default=None, ge=0.0, le=100.0)
+    is_illustrative: bool = True
+    concordance_notes: list[str] = Field(default_factory=list)
+    sankey_nodes: list[SankeyNodeSchema] = Field(default_factory=list)
+    sankey_links: list[SankeyLinkSchema] = Field(default_factory=list)
+    observations: list[TradeObservationSchema] = Field(default_factory=list)
+    sources: list[SourceRecordSchema] = Field(default_factory=list)
+
+
+class ImportIntelligenceRunRequest(BaseModel):
+    """Optional parameters for triggering the Import Intelligence agent."""
+
+    periods: list[str] | None = None
+    hs_codes: list[str] | None = None
+    use_live_comtrade: bool = False
+
+
+class AgentRunRecordSchema(BaseModel):
+    """Inspectable execution trail for runtime research agents."""
+
+    run_id: str
+    agent_id: str
+    agent_name: str
+    charter_summary: str
+    status: Literal["completed", "failed"]
+    started_at: datetime
+    finished_at: datetime
+    duration_ms: int
+    provider_used: str
+    source_mode: Literal["curated_snapshot", "un_comtrade_live"]
+    observations_ingested: int
+    findings_emitted: int
+    warnings: list[str] = Field(default_factory=list)
+    audit_event_id: str
+    is_illustrative: bool = True

@@ -5,12 +5,12 @@ import { Activity, AlertTriangle, Database, FileWarning } from "lucide-react";
 import { AppShell } from "@/components/AppShell";
 import { FreshnessBadge } from "@/components/SemanticBadge";
 import { EmptyState, ErrorState, LoadingState } from "@/components/StateFeedback";
-import { fetchFindings, fetchSources } from "@/lib/api";
-import type { EvidenceFinding, SourceRecord } from "@/types/domain";
+import { fetchAgentRuns, fetchFindings, fetchSources } from "@/lib/api";
+import type { AgentRunRecord, EvidenceFinding, SourceRecord } from "@/types/domain";
 
 type ObservatoryState =
   | { kind: "loading" }
-  | { kind: "ready"; findings: EvidenceFinding[]; sources: SourceRecord[] }
+  | { kind: "ready"; findings: EvidenceFinding[]; sources: SourceRecord[]; runs: AgentRunRecord[] }
   | { kind: "error"; message: string };
 
 export default function AgentObservatoryPage() {
@@ -21,8 +21,12 @@ export default function AgentObservatoryPage() {
   const loadData = useCallback(async () => {
     setState({ kind: "loading" });
     try {
-      const [findings, sources] = await Promise.all([fetchFindings(), fetchSources()]);
-      setState({ kind: "ready", findings, sources });
+      const [findings, sources, runs] = await Promise.all([
+        fetchFindings(),
+        fetchSources(),
+        fetchAgentRuns(),
+      ]);
+      setState({ kind: "ready", findings, sources, runs });
     } catch (error) {
       setState({
         kind: "error",
@@ -81,6 +85,48 @@ export default function AgentObservatoryPage() {
 
         {state.kind === "ready" && (
           <div className="space-y-8">
+            <section aria-label="Agent execution runs" className="space-y-3">
+              <h2 className="flex items-center gap-2 text-base font-semibold text-[var(--text-primary)]">
+                <Activity className="h-4 w-4 text-[var(--semantic-emerging)]" aria-hidden="true" />
+                Runtime Agent Execution Trail ({state.runs.length})
+              </h2>
+              {state.runs.length === 0 ? (
+                <div className="rounded-xl border border-dashed border-[var(--border-hairline)] bg-[var(--bg-surface)] p-5 text-xs text-[var(--text-secondary)]">
+                  No manual or scheduled agent runs triggered yet in this session. Trigger{" "}
+                  <strong>Import Intelligence</strong> from the Import Flows tab to inspect a live
+                  execution record here.
+                </div>
+              ) : (
+                <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
+                  {state.runs.map((run) => (
+                    <article
+                      key={run.run_id}
+                      className="rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-surface)] p-4 text-xs"
+                    >
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="font-mono font-semibold text-[var(--text-primary)]">
+                          {run.agent_name} · {run.run_id}
+                        </span>
+                        <span className="rounded-full border border-emerald-300 bg-emerald-50 px-2 py-0.5 text-[11px] font-medium text-emerald-900">
+                          {run.status} ({run.duration_ms} ms)
+                        </span>
+                      </div>
+                      <p className="mt-1 text-[var(--text-secondary)]">{run.charter_summary}</p>
+                      <p className="mt-2 font-mono text-[11px] text-[var(--text-muted)]">
+                        Provider: {run.provider_used} · Mode: {run.source_mode} · Obs:{" "}
+                        {run.observations_ingested} · Findings: {run.findings_emitted}
+                      </p>
+                      {run.warnings.length > 0 && (
+                        <p className="mt-1.5 text-[11px] text-[var(--semantic-import-exposure)]">
+                          Warnings: {run.warnings.join("; ")}
+                        </p>
+                      )}
+                    </article>
+                  ))}
+                </div>
+              )}
+            </section>
+
             <section aria-label="Structured findings and conflicts" className="space-y-4">
               <div className="flex flex-wrap items-center justify-between gap-3">
                 <h2 className="flex items-center gap-2 text-base font-semibold text-[var(--text-primary)]">

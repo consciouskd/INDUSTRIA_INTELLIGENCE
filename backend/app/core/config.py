@@ -34,6 +34,7 @@ class Settings(BaseSettings):
     ai_max_cost_usd_per_run: float = 0.50
     ai_request_timeout_seconds: int = 30
     gemini_api_key: SecretStr | None = Field(default=None)
+    un_comtrade_subscription_key: SecretStr | None = Field(default=None)
 
     cors_origins: str = "http://localhost:3000"
 

@@ -296,3 +296,53 @@ export interface PromoteCandidateResponse {
   candidate: OpportunitySummary;
   audit_event: AuditEvent;
 }
+
+export interface SankeyNode {
+  name: string;
+  layer: "origin" | "hs_chapter" | "product" | "application" | "buyer_sector";
+  hs_code: string | null;
+}
+
+export interface SankeyLink {
+  source: string;
+  target: string;
+  value: number;
+  china_share_pct: number | null;
+  hs_code: string;
+  hs_revision: string;
+  observation_ids: string[];
+  source_id: string;
+}
+
+export interface ImportFlowData {
+  period: string;
+  available_periods: string[];
+  available_hs_codes: string[];
+  total_india_imports_usd_million: number;
+  china_imports_usd_million: number;
+  china_dependency_pct: number | null;
+  is_illustrative: boolean;
+  concordance_notes: string[];
+  sankey_nodes: SankeyNode[];
+  sankey_links: SankeyLink[];
+  observations: TradeObservation[];
+  sources: SourceRecord[];
+}
+
+export interface AgentRunRecord {
+  run_id: string;
+  agent_id: string;
+  agent_name: string;
+  charter_summary: string;
+  status: "completed" | "failed";
+  started_at: string;
+  finished_at: string;
+  duration_ms: number;
+  provider_used: string;
+  source_mode: "curated_snapshot" | "un_comtrade_live";
+  observations_ingested: number;
+  findings_emitted: number;
+  warnings: string[];
+  audit_event_id: string;
+  is_illustrative: boolean;
+}

@@ -1,6 +1,8 @@
 import type {
+  AgentRunRecord,
   CommandCentreData,
   EvidenceFinding,
+  ImportFlowData,
   OpportunityDetail,
   OpportunitySummary,
   PromoteCandidateResponse,
@@ -94,4 +96,36 @@ export function promoteFindingToCandidate(payload: {
     "/api/v1/research/promote-candidate",
     payload
   );
+}
+
+export function fetchImportFlows(params?: {
+  period?: string;
+  hs_code?: string;
+  origin_filter?: string;
+  min_china_share?: number;
+}): Promise<ImportFlowData> {
+  const qs = new URLSearchParams();
+  if (params?.period) qs.set("period", params.period);
+  if (params?.hs_code) qs.set("hs_code", params.hs_code);
+  if (params?.origin_filter) qs.set("origin_filter", params.origin_filter);
+  if (params?.min_china_share !== undefined) {
+    qs.set("min_china_share", String(params.min_china_share));
+  }
+  const suffix = qs.toString() ? `?${qs.toString()}` : "";
+  return apiGet<ImportFlowData>(`/api/v1/trade/flows${suffix}`);
+}
+
+export function runImportIntelligenceAgent(payload?: {
+  periods?: string[];
+  hs_codes?: string[];
+  use_live_comtrade?: boolean;
+}): Promise<AgentRunRecord> {
+  return apiPost<typeof payload, AgentRunRecord>(
+    "/api/v1/agents/import-intelligence/run",
+    payload ?? {}
+  );
+}
+
+export function fetchAgentRuns(): Promise<AgentRunRecord[]> {
+  return apiGet<AgentRunRecord[]>("/api/v1/agents/runs");
 }

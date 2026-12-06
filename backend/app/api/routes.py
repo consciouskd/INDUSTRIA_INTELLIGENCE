@@ -4,6 +4,12 @@ from datetime import UTC, datetime
 
 from fastapi import APIRouter, HTTPException, Query
 
+from app.agents.import_intelligence import (
+    SNAPSHOT_SOURCES,
+    get_agent_runs,
+    get_emitted_trade_findings,
+    run_import_intelligence_agent,
+)
 from app.core.config import get_settings
 from app.fixtures.anchor_data import (
     ANCHOR_FINDINGS,
@@ -13,8 +19,11 @@ from app.fixtures.anchor_data import (
 )
 from app.providers.base import get_model_provider
 from app.schemas.domain import (
+    AgentRunRecordSchema,
     CommandCentreResponse,
     EvidenceFindingSchema,
+    ImportFlowResponse,
+    ImportIntelligenceRunRequest,
     OpportunityDetailSchema,
     OpportunitySummarySchema,
     PromoteCandidateRequest,
@@ -27,6 +36,7 @@ from app.schemas.domain import (
     SourceRecordSchema,
 )
 from app.schemas.health import SystemStatusResponse
+from app.services.import_flows import build_import_flows
 from app.services.research_canvas import (
     answer_research_question,
     create_research_note,
@@ -94,10 +104,11 @@ def list_findings(
     category: str | None = Query(default=None, description="Optional category filter"),
 ) -> list[EvidenceFindingSchema]:
     """List structured evidence findings with provenance, freshness, and conflicts."""
+    combined = [*ANCHOR_FINDINGS, *get_emitted_trade_findings()]
     if not category:
-        return ANCHOR_FINDINGS
+        return combined
     needle = category.strip().casefold()
-    return [item for item in ANCHOR_FINDINGS if item.category.casefold() == needle]
+    return [item for item in combined if item.category.casefold() == needle]
 
 
 def _hydrated_sources(now: datetime | None = None) -> list[SourceRecordSchema]:
@@ -108,7 +119,7 @@ def _hydrated_sources(now: datetime | None = None) -> list[SourceRecordSchema]:
                 "freshness": compute_freshness_state(src.retrieved_at, src.cadence, now=current)
             }
         )
-        for src in ANCHOR_SOURCES
+        for src in [*ANCHOR_SOURCES, *SNAPSHOT_SOURCES]
     ]
 
 
@@ -247,3 +258,52 @@ def post_promote_candidate(payload: PromoteCandidateRequest) -> PromoteCandidate
         return promote_finding_to_candidate(payload)
     except ValueError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+
+@router.get(
+    "/api/v1/trade/flows",
+    response_model=ImportFlowResponse,
+    tags=["trade-flows"],
+)
+def get_trade_flows(
+    period: str = Query(default="FY26-H1", description="Reporting period or 'all'"),
+    hs_code: str | None = Query(default=None, description="Optional 8-digit HS code filter"),
+    origin_filter: str = Query(
+        default="all", description="Origin filter: 'all', 'china_only', or 'non_china'"
+    ),
+    min_china_share: float = Query(
+        default=0.0, ge=0.0, le=100.0, description="Minimum China import share percentage"
+    ),
+) -> ImportFlowResponse:
+    """Return filtered HS trade observations and 5-layer ECharts Sankey flow graph."""
+    return build_import_flows(
+        period=period,
+        hs_code=hs_code,
+        origin_filter=origin_filter,
+        min_china_share=min_china_share,
+    )
+
+
+@router.post(
+    "/api/v1/agents/import-intelligence/run",
+    response_model=AgentRunRecordSchema,
+    status_code=201,
+    tags=["agents"],
+)
+def trigger_import_intelligence_run(
+    payload: ImportIntelligenceRunRequest | None = None,
+) -> AgentRunRecordSchema:
+    """Execute the Import Intelligence agent and record run trail and findings."""
+    settings = get_settings()
+    provider = get_model_provider(settings.ai_provider)
+    return run_import_intelligence_agent(provider=provider, request=payload)
+
+
+@router.get(
+    "/api/v1/agents/runs",
+    response_model=list[AgentRunRecordSchema],
+    tags=["agents"],
+)
+def list_agent_runs() -> list[AgentRunRecordSchema]:
+    """List recorded runtime agent executions for Agent Observatory."""
+    return get_agent_runs()

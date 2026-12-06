@@ -57,7 +57,7 @@ def test_command_centre_and_sources_endpoints() -> None:
     sources_res = client.get("/api/v1/sources")
     assert sources_res.status_code == 200
     sources = sources_res.json()
-    assert len(sources) == 6
+    assert len(sources) == 7
     assert any(src["freshness"] == "stale_data" for src in sources)
 
     cc_res = client.get("/api/v1/command-centre")

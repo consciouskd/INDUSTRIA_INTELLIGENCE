@@ -7,13 +7,14 @@ from pydantic import Field, SecretStr
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 ROOT_ENV_PATH = Path(__file__).resolve().parents[3] / ".env"
+BACKEND_ENV_PATH = Path(__file__).resolve().parents[2] / ".env"
 
 
 class Settings(BaseSettings):
-    """Application settings loaded from environment variables or root .env."""
+    """Application settings loaded from environment variables, root .env, or backend .env."""
 
     model_config = SettingsConfigDict(
-        env_file=str(ROOT_ENV_PATH),
+        env_file=(str(ROOT_ENV_PATH), str(BACKEND_ENV_PATH)),
         env_file_encoding="utf-8",
         extra="ignore",
     )

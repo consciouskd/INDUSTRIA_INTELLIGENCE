@@ -27,7 +27,12 @@ def build_import_flows(
     db: Session | None = None,
 ) -> ImportFlowResponse:
     """Filter HS trade observations and construct a cycle-free 5-layer Sankey graph."""
-    all_obs = get_trade_observations(db=db)
+    # Exclude aggregate "World (Total)" anchor rows so partner-level flows never double-count
+    all_obs = [
+        obs
+        for obs in get_trade_observations(db=db)
+        if not obs.origin_country.casefold().startswith("world")
+    ]
     available_periods = sorted({obs.period for obs in all_obs}, reverse=True)
     available_hs_codes = sorted({obs.hs_code for obs in all_obs})
 

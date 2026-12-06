@@ -98,13 +98,28 @@ def test_postgres_agent_run_idempotency_and_restart_persistence() -> None:
         with factory_1() as db1:
             initial_runs = db1.query(AgentRunRecordORM).count()
             r1 = run_import_intelligence_agent(provider=provider, db=db1)
+            obs_after_r1 = (
+                db1.query(TradeObservationORM)
+                .filter(
+                    TradeObservationORM.is_illustrative.is_(True),
+                    TradeObservationORM.origin_country != "World (Total)",
+                )
+                .count()
+            )
             r2 = run_import_intelligence_agent(provider=provider, db=db1)
             assert r1.run_id != r2.run_id
-            obs_count = db1.query(TradeObservationORM).filter_by(is_illustrative=True).count()
+            obs_count = (
+                db1.query(TradeObservationORM)
+                .filter(
+                    TradeObservationORM.is_illustrative.is_(True),
+                    TradeObservationORM.origin_country != "World (Total)",
+                )
+                .count()
+            )
             find_count = (
                 db1.query(EvidenceFindingORM).filter_by(agent_id="import_intelligence").count()
             )
-            assert obs_count == 14
+            assert obs_after_r1 == obs_count == 14
             assert find_count >= 7
     finally:
         factory_1.kw["bind"].dispose()

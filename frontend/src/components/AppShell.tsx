@@ -2,11 +2,20 @@
 
 import Link from "next/link";
 import { usePathname } from "next/navigation";
-import { Activity, Compass, Globe2, Layers, MessageSquareText, ShieldAlert } from "lucide-react";
+import {
+  Activity,
+  Compass,
+  GitBranch,
+  Globe2,
+  Layers,
+  MessageSquareText,
+  ShieldAlert,
+} from "lucide-react";
 
 const NAV_ITEMS = [
   { href: "/", label: "Command Centre", icon: Compass },
   { href: "/imports", label: "Import Flows", icon: Globe2 },
+  { href: "/journey", label: "Material Journey", icon: GitBranch },
   { href: "/opportunities", label: "Opportunity Explorer", icon: Layers },
   { href: "/observatory", label: "Agent Observatory", icon: Activity },
   { href: "/canvas", label: "Research Canvas", icon: MessageSquareText },

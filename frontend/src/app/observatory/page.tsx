@@ -1,11 +1,19 @@
 "use client";
 
 import { useCallback, useEffect, useMemo, useState } from "react";
-import { Activity, AlertTriangle, Database, FileWarning } from "lucide-react";
+import { Activity, AlertTriangle, Database, FileWarning, Play } from "lucide-react";
 import { AppShell } from "@/components/AppShell";
 import { FreshnessBadge } from "@/components/SemanticBadge";
 import { EmptyState, ErrorState, LoadingState } from "@/components/StateFeedback";
-import { fetchAgentRuns, fetchFindings, fetchSources } from "@/lib/api";
+import {
+  fetchAgentRuns,
+  fetchFindings,
+  fetchSources,
+  runAdvancedRecyclingAgent,
+  runImportIntelligenceAgent,
+  runManufacturingOpportunityAgent,
+  runSharedIntelligencePipeline,
+} from "@/lib/api";
 import type { AgentRunRecord, EvidenceFinding, SourceRecord } from "@/types/domain";
 
 type ObservatoryState =
@@ -15,6 +23,9 @@ type ObservatoryState =
 
 export default function AgentObservatoryPage() {
   const [state, setState] = useState<ObservatoryState>({ kind: "loading" });
+  const [agentFilter, setAgentFilter] = useState<string>("all");
+  const [runningAgent, setRunningAgent] = useState<string | null>(null);
+  const [actionMsg, setActionMsg] = useState<string | null>(null);
   const [conflictsOnly, setConflictsOnly] = useState(false);
   const [staleOnly, setStaleOnly] = useState(false);
 
@@ -39,10 +50,55 @@ export default function AgentObservatoryPage() {
     void loadData();
   }, [loadData]);
 
+  const handleRunAgent = async (
+    target: "import" | "recycling" | "manufacturing" | "pipeline"
+  ) => {
+    setRunningAgent(target);
+    setActionMsg(null);
+    try {
+      if (target === "import") {
+        const res = await runImportIntelligenceAgent({ use_live_comtrade: false });
+        setActionMsg(`Completed ${res.agent_name} (${res.run_id}) in ${res.duration_ms} ms.`);
+      } else if (target === "recycling") {
+        const res = await runAdvancedRecyclingAgent({ verticals: ["li_ion_lfp"] });
+        setActionMsg(`Completed ${res.agent_name} (${res.run_id}) in ${res.duration_ms} ms.`);
+      } else if (target === "manufacturing") {
+        const res = await runManufacturingOpportunityAgent({
+          corridors: ["li_ion_cathode_battery"],
+        });
+        setActionMsg(`Completed ${res.agent_name} (${res.run_id}) in ${res.duration_ms} ms.`);
+      } else {
+        const res = await runSharedIntelligencePipeline({
+          use_live_comtrade: false,
+          use_live_literature: false,
+        });
+        setActionMsg(
+          `Completed Shared Pipeline ${res.pipeline_run_id} (${res.material_links_count} links).`
+        );
+      }
+      await loadData();
+    } catch (error) {
+      setActionMsg(error instanceof Error ? error.message : "Agent trigger failed.");
+    } finally {
+      setRunningAgent(null);
+    }
+  };
+
+  const visibleRuns = useMemo(() => {
+    if (state.kind !== "ready") return [];
+    return agentFilter === "all"
+      ? state.runs
+      : state.runs.filter((r) => r.agent_id === agentFilter);
+  }, [state, agentFilter]);
+
   const visibleFindings = useMemo(() => {
     if (state.kind !== "ready") return [];
-    return conflictsOnly ? state.findings.filter((f) => f.conflicts.length > 0) : state.findings;
-  }, [state, conflictsOnly]);
+    return state.findings.filter((f) => {
+      if (agentFilter !== "all" && f.agent_id !== agentFilter) return false;
+      if (conflictsOnly && f.conflicts.length === 0) return false;
+      return true;
+    });
+  }, [state, agentFilter, conflictsOnly]);
 
   const visibleSources = useMemo(() => {
     if (state.kind !== "ready") return [];
@@ -85,20 +141,70 @@ export default function AgentObservatoryPage() {
 
         {state.kind === "ready" && (
           <div className="space-y-8">
-            <section aria-label="Agent execution runs" className="space-y-3">
-              <h2 className="flex items-center gap-2 text-base font-semibold text-[var(--text-primary)]">
-                <Activity className="h-4 w-4 text-[var(--semantic-emerging)]" aria-hidden="true" />
-                Runtime Agent Execution Trail ({state.runs.length})
-              </h2>
-              {state.runs.length === 0 ? (
+            <section aria-label="Agent execution runs" className="space-y-4">
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <h2 className="flex items-center gap-2 text-base font-semibold text-[var(--text-primary)]">
+                  <Activity className="h-4 w-4 text-[var(--semantic-emerging)]" aria-hidden="true" />
+                  Runtime Agent Execution Trail ({visibleRuns.length})
+                </h2>
+
+                <div className="flex flex-wrap items-center gap-2">
+                  <select
+                    aria-label="Filter observatory by runtime agent"
+                    value={agentFilter}
+                    onChange={(e) => setAgentFilter(e.target.value)}
+                    className="rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-surface)] px-2.5 py-1.5 text-xs text-[var(--text-primary)]"
+                  >
+                    <option value="all">All Agents (1, 2, 3)</option>
+                    <option value="import_intelligence">Agent 1: Import Intelligence</option>
+                    <option value="advanced_recycling">Agent 2: Advanced Recycling</option>
+                    <option value="manufacturing_opportunity">Agent 3: Manufacturing Opportunity</option>
+                  </select>
+
+                  <button
+                    type="button"
+                    disabled={runningAgent !== null}
+                    onClick={() => void handleRunAgent("recycling")}
+                    className="inline-flex items-center gap-1 rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-surface)] px-2.5 py-1.5 text-xs font-medium hover:bg-[var(--bg-subtle)] disabled:opacity-50"
+                  >
+                    <Play className="h-3 w-3" aria-hidden="true" />
+                    {runningAgent === "recycling" ? "Running..." : "Run Agent 2"}
+                  </button>
+                  <button
+                    type="button"
+                    disabled={runningAgent !== null}
+                    onClick={() => void handleRunAgent("manufacturing")}
+                    className="inline-flex items-center gap-1 rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-surface)] px-2.5 py-1.5 text-xs font-medium hover:bg-[var(--bg-subtle)] disabled:opacity-50"
+                  >
+                    <Play className="h-3 w-3" aria-hidden="true" />
+                    {runningAgent === "manufacturing" ? "Running..." : "Run Agent 3"}
+                  </button>
+                  <button
+                    type="button"
+                    disabled={runningAgent !== null}
+                    onClick={() => void handleRunAgent("pipeline")}
+                    className="inline-flex items-center gap-1 rounded-lg bg-stone-900 px-3 py-1.5 text-xs font-medium text-white hover:bg-stone-800 disabled:opacity-50"
+                  >
+                    <Play className="h-3 w-3" aria-hidden="true" />
+                    {runningAgent === "pipeline" ? "Syncing..." : "Run Shared Pipeline"}
+                  </button>
+                </div>
+              </div>
+
+              {actionMsg && (
+                <div className="rounded-lg border border-emerald-300 bg-emerald-50 px-3 py-2 text-xs text-emerald-950">
+                  {actionMsg}
+                </div>
+              )}
+
+              {visibleRuns.length === 0 ? (
                 <div className="rounded-xl border border-dashed border-[var(--border-hairline)] bg-[var(--bg-surface)] p-5 text-xs text-[var(--text-secondary)]">
-                  No manual or scheduled agent runs triggered yet in this session. Trigger{" "}
-                  <strong>Import Intelligence</strong> from the Import Flows tab to inspect a live
-                  execution record here.
+                  No execution runs recorded for this filter yet. Trigger an agent above to inspect
+                  its duration, provenance mode, and emitted findings.
                 </div>
               ) : (
                 <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
-                  {state.runs.map((run) => (
+                  {visibleRuns.slice(0, 8).map((run) => (
                     <article
                       key={run.run_id}
                       className="rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-surface)] p-4 text-xs"

@@ -1,7 +1,7 @@
 """Canonical Pydantic v2 domain contracts aligned with Specification v1.1."""
 
 from datetime import date, datetime
-from typing import Literal
+from typing import Any, Literal
 
 from pydantic import BaseModel, Field
 
@@ -155,18 +155,25 @@ class ProcessStageSchema(BaseModel):
     stage_order: int
     stage_name: str
     description: str
+    scale_tier: ScaleTier | None = None
     recovery_yield_pct: float | None = Field(default=None, ge=0.0, le=100.0)
     purity_pct: float | None = Field(default=None, ge=0.0, le=100.0)
     energy_kwh_per_t: float | None = None
     water_m3_per_t: float | None = None
+    chemicals_reagents: list[str] = Field(default_factory=list)
     residue_notes: str | None = None
+    effluent_emissions_notes: str | None = None
     unknown_metrics: list[str] = Field(default_factory=list)
 
 
 class ProcessRouteSchema(BaseModel):
-    """Competing process route with strict TRL and boundary-condition separation."""
+    """Competing process route with strict TRL and mass-balance boundary separation."""
 
     route_id: str
+    opportunity_id: str | None = None
+    agent_id: str | None = None
+    run_id: str | None = None
+    route_category: Literal["recycling", "manufacturing"] = "recycling"
     material_name: str
     route_name: str
     trl_scale: ScaleTier
@@ -174,7 +181,54 @@ class ProcessRouteSchema(BaseModel):
     feedstock_basis: str
     recovery_definition: str
     stages: list[ProcessStageSchema] = Field(default_factory=list)
+    entity_ids: list[str] = Field(default_factory=list)
+    reagents: list[str] = Field(default_factory=list)
+    machinery: list[str] = Field(default_factory=list)
+    emissions_effluent_notes: str | None = None
+    capex_basis: dict[str, Any] = Field(default_factory=dict)
+    opex_basis: dict[str, Any] = Field(default_factory=dict)
+    boundary_notes: str | None = None
+    last_verified_at: datetime | None = None
     source_id: str
+    source_title: str | None = None
+    source_url: str | None = None
+    publication_date: date | None = None
+    freshness: FreshnessState = "fresh"
+    is_illustrative: bool = True
+
+
+MaterialRelationshipType = Literal[
+    "imported_as",
+    "generates_feedstock",
+    "processed_by",
+    "recovers_material",
+    "supplies_manufacturing",
+    "substitutes_import",
+    "regulated_by",
+    "targets_market",
+]
+
+
+class MaterialMarketLinkSchema(BaseModel):
+    """Evidence-backed link connecting Agents 1, 2, and 3 across materials & markets."""
+
+    link_id: str
+    corridor_id: str
+    from_entity_id: str
+    to_entity_id: str
+    relationship_type: MaterialRelationshipType
+    stage_order: int = 1
+    stage_label: str
+    agent_id: str
+    run_id: str
+    route_id: str | None = None
+    opportunity_id: str | None = None
+    source_id: str
+    finding_ids: list[str] = Field(default_factory=list)
+    claim_type: ClaimType
+    confidence_score: float = Field(ge=0.0, le=1.0)
+    assumptions: list[str] = Field(default_factory=list)
+    last_verified_at: datetime
     is_illustrative: bool = True
 
 
@@ -486,6 +540,26 @@ class ImportIntelligenceRunRequest(BaseModel):
     use_live_comtrade: bool = False
 
 
+class AdvancedRecyclingRunRequest(BaseModel):
+    """Execution parameters for Agent 2 (Advanced Recycling Intelligence)."""
+
+    verticals: list[Literal["li_ion_lfp", "solar_pv", "ewaste_pcb"]] | None = None
+    use_live_literature: bool = False
+
+
+class RecyclingRouteComparisonResponse(BaseModel):
+    """Side-by-side recycling process route comparison with strict boundary warnings."""
+
+    corridor_id: str
+    vertical: str
+    routes: list[ProcessRouteSchema] = Field(default_factory=list)
+    boundary_warnings: list[str] = Field(default_factory=list)
+    entities: list[CanonicalEntitySchema] = Field(default_factory=list)
+    material_links: list[MaterialMarketLinkSchema] = Field(default_factory=list)
+    findings: list[EvidenceFindingSchema] = Field(default_factory=list)
+    sources: list[SourceRecordSchema] = Field(default_factory=list)
+
+
 class AgentRunRecordSchema(BaseModel):
     """Inspectable execution trail for runtime research agents."""
 
@@ -498,7 +572,14 @@ class AgentRunRecordSchema(BaseModel):
     finished_at: datetime
     duration_ms: int
     provider_used: str
-    source_mode: Literal["curated_snapshot", "un_comtrade_public_preview", "un_comtrade_live"]
+    source_mode: Literal[
+        "curated_snapshot",
+        "un_comtrade_public_preview",
+        "un_comtrade_live",
+        "curated_recycling_corpus",
+        "openalex_live",
+        "curated_manufacturing_corpus",
+    ]
     observations_ingested: int
     findings_emitted: int
     warnings: list[str] = Field(default_factory=list)

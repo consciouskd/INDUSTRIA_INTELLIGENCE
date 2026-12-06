@@ -8,6 +8,7 @@ import type {
   OpportunitySummary,
   PinnedEvidence,
   PromoteCandidateResponse,
+  RecyclingRouteComparisonResponse,
   ResearchAskResponse,
   ResearchHistoryItem,
   ResearchNote,
@@ -180,6 +181,28 @@ export function runImportIntelligenceAgent(payload?: {
   );
 }
 
-export function fetchAgentRuns(): Promise<AgentRunRecord[]> {
-  return apiGet<AgentRunRecord[]>("/api/v1/agents/runs");
+export function fetchAgentRuns(agentId?: string): Promise<AgentRunRecord[]> {
+  const qs = agentId ? `?agent_id=${encodeURIComponent(agentId)}` : "";
+  return apiGet<AgentRunRecord[]>(`/api/v1/agents/runs${qs}`);
+}
+
+export function runAdvancedRecyclingAgent(payload?: {
+  verticals?: Array<"li_ion_lfp" | "solar_pv" | "ewaste_pcb">;
+  use_live_literature?: boolean;
+}): Promise<AgentRunRecord> {
+  return apiPost<typeof payload, AgentRunRecord>(
+    "/api/v1/agents/advanced-recycling/run",
+    payload ?? {}
+  );
+}
+
+export function fetchRecyclingRoutes(params?: {
+  vertical?: string;
+  material?: string;
+}): Promise<RecyclingRouteComparisonResponse> {
+  const qs = new URLSearchParams();
+  if (params?.vertical) qs.set("vertical", params.vertical);
+  if (params?.material) qs.set("material", params.material);
+  const suffix = qs.toString() ? `?${qs.toString()}` : "";
+  return apiGet<RecyclingRouteComparisonResponse>(`/api/v1/recycling/routes${suffix}`);
 }

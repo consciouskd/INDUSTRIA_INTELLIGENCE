@@ -339,13 +339,20 @@ def get_opportunity_detail_from_db(
     ]
 
     route_rows = (
-        db.query(ProcessRouteORM)
+        db.query(ProcessRouteORM, SourceRecordORM)
+        .join(SourceRecordORM, ProcessRouteORM.source_id == SourceRecordORM.source_id)
         .filter(ProcessRouteORM.opportunity_id == opportunity_id)
         .all()
     )
     routes = [
         ProcessRouteSchema(
             route_id=route.route_id,
+            opportunity_id=route.opportunity_id,
+            agent_id=route.agent_id,
+            run_id=route.run_id,
+            route_category=(
+                "manufacturing" if route.route_category == "manufacturing" else "recycling"
+            ),
             material_name=route.material_name,
             route_name=route.route_name,
             trl_scale=route.trl_scale,  # type: ignore[arg-type]
@@ -353,10 +360,24 @@ def get_opportunity_detail_from_db(
             feedstock_basis=route.feedstock_basis,
             recovery_definition=route.recovery_definition,
             stages=[ProcessStageSchema.model_validate(s) for s in route.stages_json],
+            entity_ids=list(route.entity_ids_json),
+            reagents=list(route.reagents_json),
+            machinery=list(route.machinery_json),
+            emissions_effluent_notes=route.emissions_effluent_notes,
+            capex_basis=dict(route.capex_basis_json),
+            opex_basis=dict(route.opex_basis_json),
+            boundary_notes=route.boundary_notes,
+            last_verified_at=(
+                _ensure_utc(route.last_verified_at) if route.last_verified_at else None
+            ),
             source_id=route.source_id,
+            source_title=src.title,
+            source_url=src.canonical_url,
+            publication_date=src.publication_date,
+            freshness=compute_freshness_state(_ensure_utc(src.retrieved_at), src.cadence, now=now),  # type: ignore[arg-type]
             is_illustrative=route.is_illustrative,
         )
-        for route in route_rows
+        for route, src in route_rows
     ]
 
     fin_rows = (

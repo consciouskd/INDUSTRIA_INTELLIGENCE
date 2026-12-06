@@ -6,9 +6,12 @@ from typing import Annotated
 from fastapi import APIRouter, Depends, Header, HTTPException, Query
 from sqlalchemy.orm import Session
 
+from app.agents.advanced_recycling import (
+    get_recycling_comparison_view,
+    run_advanced_recycling_agent,
+)
 from app.agents.import_intelligence import (
     SNAPSHOT_SOURCES,
-    get_agent_runs,
     get_emitted_trade_findings,
     run_import_intelligence_agent,
 )
@@ -21,6 +24,7 @@ from app.fixtures.anchor_data import (
 )
 from app.providers.base import get_model_provider
 from app.schemas.domain import (
+    AdvancedRecyclingRunRequest,
     AgentRunRecordSchema,
     CommandCentreResponse,
     CompareSelectionRequest,
@@ -34,6 +38,7 @@ from app.schemas.domain import (
     PinnedEvidenceSchema,
     PromoteCandidateRequest,
     PromoteCandidateResponse,
+    RecyclingRouteComparisonResponse,
     ResearchAskRequest,
     ResearchAskResponse,
     ResearchHistoryItemSchema,
@@ -62,6 +67,7 @@ from app.services.research_store import (
     unpin_finding_in_db,
 )
 from app.services.trade_store import (
+    load_agent_runs_from_db,
     load_findings_from_db,
     load_sources_from_db,
     load_trade_observations_from_db,
@@ -475,11 +481,44 @@ def trigger_import_intelligence_run(
     return run_import_intelligence_agent(provider=provider, request=payload, db=db)
 
 
+@router.post(
+    "/api/v1/agents/advanced-recycling/run",
+    response_model=AgentRunRecordSchema,
+    status_code=201,
+    tags=["agents", "recycling"],
+)
+def trigger_advanced_recycling_run(
+    db: DbSession,
+    payload: AdvancedRecyclingRunRequest | None = None,
+) -> AgentRunRecordSchema:
+    """Execute Agent 2 (Advanced Recycling Intelligence) and persist routes, links & findings."""
+    settings = get_settings()
+    provider = get_model_provider(settings.ai_provider)
+    return run_advanced_recycling_agent(provider=provider, request=payload, db=db)
+
+
+@router.get(
+    "/api/v1/recycling/routes",
+    response_model=RecyclingRouteComparisonResponse,
+    tags=["recycling"],
+)
+def get_recycling_routes(
+    db: DbSession,
+    vertical: str = Query(default="li_ion_lfp", description="Recycling vertical corridor"),
+    material: str | None = Query(default=None, description="Optional material name filter"),
+) -> RecyclingRouteComparisonResponse:
+    """Return competing recycling process routes with TRL, boundary warnings & material links."""
+    return get_recycling_comparison_view(db=db, vertical=vertical, material=material)
+
+
 @router.get(
     "/api/v1/agents/runs",
     response_model=list[AgentRunRecordSchema],
     tags=["agents"],
 )
-def list_agent_runs(db: DbSession) -> list[AgentRunRecordSchema]:
+def list_agent_runs(
+    db: DbSession,
+    agent_id: str | None = Query(default=None, description="Optional runtime agent filter"),
+) -> list[AgentRunRecordSchema]:
     """List persisted runtime agent executions for Agent Observatory."""
-    return get_agent_runs(db=db)
+    return load_agent_runs_from_db(db=db, agent_id=agent_id)

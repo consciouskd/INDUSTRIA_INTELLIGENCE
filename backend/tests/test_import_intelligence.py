@@ -86,6 +86,10 @@ def test_live_comtrade_network_failure_falls_back_with_warning(
     def _mock_fail(*args: object, **kwargs: object) -> tuple[None, None, str]:
         return None, None, "UN Comtrade request failed (TimeoutException)."
 
+    from app.core.config import get_settings
+
+    settings = get_settings()
+    monkeypatch.setattr(settings, "un_comtrade_subscription_key", None)
     monkeypatch.setattr(un_comtrade, "_request_page_with_retry", _mock_fail)
 
     res = client.post("/api/v1/agents/import-intelligence/run", json={"use_live_comtrade": True})

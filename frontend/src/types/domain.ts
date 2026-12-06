@@ -117,16 +117,23 @@ export interface ProcessStage {
   stage_order: number;
   stage_name: string;
   description: string;
+  scale_tier?: ScaleTier | null;
   recovery_yield_pct: number | null;
   purity_pct: number | null;
   energy_kwh_per_t: number | null;
   water_m3_per_t: number | null;
+  chemicals_reagents?: string[];
   residue_notes: string | null;
+  effluent_emissions_notes?: string | null;
   unknown_metrics: string[];
 }
 
 export interface ProcessRoute {
   route_id: string;
+  opportunity_id?: string | null;
+  agent_id?: string | null;
+  run_id?: string | null;
+  route_category?: "recycling" | "manufacturing";
   material_name: string;
   route_name: string;
   trl_scale: ScaleTier;
@@ -134,8 +141,77 @@ export interface ProcessRoute {
   feedstock_basis: string;
   recovery_definition: string;
   stages: ProcessStage[];
+  entity_ids?: string[];
+  reagents?: string[];
+  machinery?: string[];
+  emissions_effluent_notes?: string | null;
+  capex_basis?: Record<string, unknown>;
+  opex_basis?: Record<string, unknown>;
+  boundary_notes?: string | null;
+  last_verified_at?: string | null;
   source_id: string;
+  source_title?: string | null;
+  source_url?: string | null;
+  publication_date?: string | null;
+  freshness?: FreshnessState;
   is_illustrative: boolean;
+}
+
+export type MaterialRelationshipType =
+  | "imported_as"
+  | "generates_feedstock"
+  | "processed_by"
+  | "recovers_material"
+  | "supplies_manufacturing"
+  | "substitutes_import"
+  | "regulated_by"
+  | "targets_market";
+
+export interface MaterialMarketLink {
+  link_id: string;
+  corridor_id: string;
+  from_entity_id: string;
+  to_entity_id: string;
+  relationship_type: MaterialRelationshipType;
+  stage_order: number;
+  stage_label: string;
+  agent_id: string;
+  run_id: string;
+  route_id: string | null;
+  opportunity_id: string | null;
+  source_id: string;
+  finding_ids: string[];
+  claim_type: ClaimType;
+  confidence_score: number;
+  assumptions: string[];
+  last_verified_at: string;
+  is_illustrative: boolean;
+}
+
+export interface CanonicalEntity {
+  entity_id: string;
+  entity_type:
+    | "hs_code"
+    | "material"
+    | "product"
+    | "process_route"
+    | "facility_cluster"
+    | "company"
+    | "policy_instrument";
+  canonical_name: string;
+  canonical_code: string | null;
+  aliases: string[];
+}
+
+export interface RecyclingRouteComparisonResponse {
+  corridor_id: string;
+  vertical: string;
+  routes: ProcessRoute[];
+  boundary_warnings: string[];
+  entities: CanonicalEntity[];
+  material_links: MaterialMarketLink[];
+  findings: EvidenceFinding[];
+  sources: SourceRecord[];
 }
 
 export interface DimensionScore {
@@ -365,7 +441,13 @@ export interface AgentRunRecord {
   finished_at: string;
   duration_ms: number;
   provider_used: string;
-  source_mode: "curated_snapshot" | "un_comtrade_public_preview" | "un_comtrade_live";
+  source_mode:
+    | "curated_snapshot"
+    | "un_comtrade_public_preview"
+    | "un_comtrade_live"
+    | "curated_recycling_corpus"
+    | "openalex_live"
+    | "curated_manufacturing_corpus";
   observations_ingested: number;
   findings_emitted: number;
   warnings: string[];

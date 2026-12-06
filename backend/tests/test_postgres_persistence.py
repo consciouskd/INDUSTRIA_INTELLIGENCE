@@ -96,7 +96,9 @@ def test_postgres_agent_run_idempotency_and_restart_persistence() -> None:
     provider = MockModelProvider()
     try:
         with factory_1() as db1:
-            initial_runs = db1.query(AgentRunRecordORM).count()
+            initial_runs = (
+                db1.query(AgentRunRecordORM).filter_by(agent_id="import_intelligence").count()
+            )
             r1 = run_import_intelligence_agent(provider=provider, db=db1)
             obs_after_r1 = (
                 db1.query(TradeObservationORM)

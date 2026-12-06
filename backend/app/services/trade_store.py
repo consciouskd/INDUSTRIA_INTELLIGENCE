@@ -117,7 +117,11 @@ def _upsert_trade_observation(db: Session, obs: TradeObservationSchema) -> None:
         existing.retrieved_at = obs.retrieved_at
 
 
-def _upsert_finding(db: Session, finding: EvidenceFindingSchema) -> None:
+def _upsert_finding(
+    db: Session,
+    finding: EvidenceFindingSchema,
+    opportunity_id: str | None = None,
+) -> None:
     existing = db.get(EvidenceFindingORM, finding.finding_id)
     val_str = str(finding.value) if finding.value is not None else None
     conflicts_payload = [c.model_dump() for c in finding.conflicts]
@@ -127,7 +131,7 @@ def _upsert_finding(db: Session, finding: EvidenceFindingSchema) -> None:
                 finding_id=finding.finding_id,
                 agent_id=finding.agent_id,
                 run_id=finding.run_id,
-                opportunity_id=None,
+                opportunity_id=opportunity_id,
                 title=finding.title,
                 summary=finding.summary,
                 category=finding.category,
@@ -153,6 +157,8 @@ def _upsert_finding(db: Session, finding: EvidenceFindingSchema) -> None:
         )
     else:
         existing.run_id = finding.run_id
+        if opportunity_id is not None:
+            existing.opportunity_id = opportunity_id
         existing.title = finding.title
         existing.summary = finding.summary
         existing.claim = finding.claim

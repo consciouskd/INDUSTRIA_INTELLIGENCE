@@ -152,6 +152,11 @@ class ProcessRouteORM(Base):
     opportunity_id: Mapped[str | None] = mapped_column(
         String(120), ForeignKey("opportunities.opportunity_id", ondelete="SET NULL"), index=True
     )
+    agent_id: Mapped[str | None] = mapped_column(String(64), nullable=True, index=True)
+    run_id: Mapped[str | None] = mapped_column(String(120), nullable=True, index=True)
+    route_category: Mapped[str] = mapped_column(
+        String(32), nullable=False, default="recycling"
+    )
     material_name: Mapped[str] = mapped_column(String(255), nullable=False)
     route_name: Mapped[str] = mapped_column(String(255), nullable=False)
     trl_scale: Mapped[str] = mapped_column(String(32), nullable=False)
@@ -159,9 +164,64 @@ class ProcessRouteORM(Base):
     feedstock_basis: Mapped[str] = mapped_column(Text, nullable=False)
     recovery_definition: Mapped[str] = mapped_column(Text, nullable=False)
     stages_json: Mapped[list[dict[str, Any]]] = mapped_column(JSON, nullable=False, default=list)
+    entity_ids_json: Mapped[list[str]] = mapped_column(JSON, nullable=False, default=list)
+    reagents_json: Mapped[list[str]] = mapped_column(JSON, nullable=False, default=list)
+    machinery_json: Mapped[list[str]] = mapped_column(JSON, nullable=False, default=list)
+    emissions_effluent_notes: Mapped[str | None] = mapped_column(Text, nullable=True)
+    capex_basis_json: Mapped[dict[str, Any]] = mapped_column(JSON, nullable=False, default=dict)
+    opex_basis_json: Mapped[dict[str, Any]] = mapped_column(JSON, nullable=False, default=dict)
+    boundary_notes: Mapped[str | None] = mapped_column(Text, nullable=True)
+    last_verified_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
     source_id: Mapped[str] = mapped_column(
         String(120), ForeignKey("source_records.source_id", ondelete="RESTRICT"), index=True
     )
+    is_illustrative: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
+
+
+class MaterialMarketLinkORM(Base):
+    """Typed, evidence-linked Material-to-Market relationship connecting Agents 1, 2, and 3."""
+
+    __tablename__ = "material_market_links"
+    __table_args__ = (
+        UniqueConstraint(
+            "corridor_id",
+            "from_entity_id",
+            "to_entity_id",
+            "relationship_type",
+            "is_illustrative",
+            name="uq_material_link_natural_key",
+        ),
+    )
+
+    link_id: Mapped[str] = mapped_column(String(120), primary_key=True)
+    corridor_id: Mapped[str] = mapped_column(String(120), nullable=False, index=True)
+    from_entity_id: Mapped[str] = mapped_column(
+        String(120), ForeignKey("canonical_entities.entity_id", ondelete="CASCADE"), index=True
+    )
+    to_entity_id: Mapped[str] = mapped_column(
+        String(120), ForeignKey("canonical_entities.entity_id", ondelete="CASCADE"), index=True
+    )
+    relationship_type: Mapped[str] = mapped_column(String(64), nullable=False, index=True)
+    stage_order: Mapped[int] = mapped_column(Integer, nullable=False, default=1)
+    stage_label: Mapped[str] = mapped_column(String(160), nullable=False)
+    agent_id: Mapped[str] = mapped_column(String(64), nullable=False, index=True)
+    run_id: Mapped[str] = mapped_column(String(120), nullable=False, index=True)
+    route_id: Mapped[str | None] = mapped_column(
+        String(120), ForeignKey("process_routes.route_id", ondelete="SET NULL"), index=True
+    )
+    opportunity_id: Mapped[str | None] = mapped_column(
+        String(120), ForeignKey("opportunities.opportunity_id", ondelete="SET NULL"), index=True
+    )
+    source_id: Mapped[str] = mapped_column(
+        String(120), ForeignKey("source_records.source_id", ondelete="RESTRICT"), index=True
+    )
+    finding_ids_json: Mapped[list[str]] = mapped_column(JSON, nullable=False, default=list)
+    claim_type: Mapped[str] = mapped_column(String(64), nullable=False)
+    confidence_score: Mapped[float] = mapped_column(Float, nullable=False)
+    assumptions_json: Mapped[list[str]] = mapped_column(JSON, nullable=False, default=list)
+    last_verified_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
     is_illustrative: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
 
 

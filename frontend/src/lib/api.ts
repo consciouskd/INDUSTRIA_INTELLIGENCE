@@ -1,12 +1,15 @@
 import type {
   AgentRunRecord,
   CommandCentreData,
+  CompareSelection,
   EvidenceFinding,
   ImportFlowData,
   OpportunityDetail,
   OpportunitySummary,
+  PinnedEvidence,
   PromoteCandidateResponse,
   ResearchAskResponse,
+  ResearchHistoryItem,
   ResearchNote,
   SourceRecord,
 } from "@/types/domain";
@@ -30,6 +33,28 @@ async function apiPost<TReq, TRes>(path: string, body: TReq): Promise<TRes> {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(body),
+  });
+  if (!response.ok) {
+    throw new Error(`HTTP ${response.status} on ${path}`);
+  }
+  return (await response.json()) as TRes;
+}
+
+async function apiPut<TReq, TRes>(path: string, body: TReq): Promise<TRes> {
+  const response = await fetch(`${API_BASE_URL}${path}`, {
+    method: "PUT",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(body),
+  });
+  if (!response.ok) {
+    throw new Error(`HTTP ${response.status} on ${path}`);
+  }
+  return (await response.json()) as TRes;
+}
+
+async function apiDelete<TRes>(path: string): Promise<TRes> {
+  const response = await fetch(`${API_BASE_URL}${path}`, {
+    method: "DELETE",
   });
   if (!response.ok) {
     throw new Error(`HTTP ${response.status} on ${path}`);
@@ -75,6 +100,35 @@ export function askResearchCanvas(
 
 export function fetchResearchNotes(): Promise<ResearchNote[]> {
   return apiGet<ResearchNote[]>("/api/v1/research/notes");
+}
+
+export function fetchResearchHistory(limit = 25): Promise<ResearchHistoryItem[]> {
+  return apiGet<ResearchHistoryItem[]>(`/api/v1/research/history?limit=${limit}`);
+}
+
+export function fetchPinnedEvidence(): Promise<PinnedEvidence[]> {
+  return apiGet<PinnedEvidence[]>("/api/v1/research/pins");
+}
+
+export function pinEvidenceFinding(findingId: string, note?: string): Promise<PinnedEvidence> {
+  return apiPost<{ note?: string }, PinnedEvidence>(
+    `/api/v1/research/pins/${encodeURIComponent(findingId)}`,
+    note ? { note } : {}
+  );
+}
+
+export function unpinEvidenceFinding(findingId: string): Promise<{ unpinned: boolean }> {
+  return apiDelete<{ unpinned: boolean }>(`/api/v1/research/pins/${encodeURIComponent(findingId)}`);
+}
+
+export function fetchCompareSelection(): Promise<CompareSelection> {
+  return apiGet<CompareSelection>("/api/v1/research/compare");
+}
+
+export function saveCompareSelection(opportunityIds: string[]): Promise<CompareSelection> {
+  return apiPut<{ opportunity_ids: string[] }, CompareSelection>("/api/v1/research/compare", {
+    opportunity_ids: opportunityIds,
+  });
 }
 
 export function createResearchNote(payload: {

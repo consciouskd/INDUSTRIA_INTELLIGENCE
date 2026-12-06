@@ -3,7 +3,7 @@
 from datetime import UTC, datetime
 from typing import Annotated
 
-from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi import APIRouter, Depends, Header, HTTPException, Query
 from sqlalchemy.orm import Session
 
 from app.agents.import_intelligence import (
@@ -18,21 +18,25 @@ from app.fixtures.anchor_data import (
     ANCHOR_FINDINGS,
     ANCHOR_SOURCES,
     ANCHOR_TRADE_OBSERVATIONS,
-    to_opportunity_summary,
 )
 from app.providers.base import get_model_provider
 from app.schemas.domain import (
     AgentRunRecordSchema,
     CommandCentreResponse,
+    CompareSelectionRequest,
+    CompareSelectionResponse,
     EvidenceFindingSchema,
     ImportFlowResponse,
     ImportIntelligenceRunRequest,
     OpportunityDetailSchema,
     OpportunitySummarySchema,
+    PinCreateRequest,
+    PinnedEvidenceSchema,
     PromoteCandidateRequest,
     PromoteCandidateResponse,
     ResearchAskRequest,
     ResearchAskResponse,
+    ResearchHistoryItemSchema,
     ResearchNoteCreate,
     ResearchNoteSchema,
     ReviewQueueItemSchema,
@@ -40,18 +44,41 @@ from app.schemas.domain import (
 )
 from app.schemas.health import SystemStatusResponse
 from app.services.import_flows import build_import_flows
-from app.services.research_canvas import (
-    answer_research_question,
-    create_research_note,
-    get_all_opportunities,
-    list_research_notes,
-    promote_finding_to_candidate,
+from app.services.research_canvas import answer_research_question
+from app.services.research_store import (
+    create_note_in_db,
+    ensure_anchor_workspace_seeded,
+    get_opportunity_detail_from_db,
+    list_compare_selection_from_db,
+    list_notes_from_db,
+    list_opportunities_from_db,
+    list_pinned_findings_from_db,
+    list_research_history_from_db,
+    pin_finding_in_db,
+    promote_finding_to_candidate_in_db,
+    replace_compare_selection_in_db,
+    resolve_workspace_owner,
+    save_research_history_in_db,
+    unpin_finding_in_db,
 )
-from app.services.trade_store import load_sources_from_db
+from app.services.trade_store import (
+    load_findings_from_db,
+    load_sources_from_db,
+    load_trade_observations_from_db,
+)
 from app.services.validation import compute_freshness_state
 
 router = APIRouter()
 DbSession = Annotated[Session, Depends(get_db)]
+
+
+def _workspace_owner(
+    x_workspace_id: str | None = Header(default=None, alias="X-Workspace-Id"),
+) -> str:
+    return resolve_workspace_owner(x_workspace_id)
+
+
+WorkspaceOwner = Annotated[str, Depends(_workspace_owner)]
 
 
 @router.get("/health", response_model=SystemStatusResponse, tags=["system"])
@@ -77,14 +104,12 @@ def get_system_status() -> SystemStatusResponse:
     tags=["opportunities"],
 )
 def list_opportunities(
+    db: DbSession,
+    owner_id: WorkspaceOwner,
     sector: str | None = Query(default=None, description="Optional case-insensitive sector filter"),
 ) -> list[OpportunitySummarySchema]:
-    """List illustrative Phase 0/1 opportunities with separated score and confidence."""
-    items = get_all_opportunities()
-    if sector:
-        needle = sector.strip().casefold()
-        items = [opp for opp in items if needle in opp.sector.casefold()]
-    return [to_opportunity_summary(opp) for opp in items]
+    """List persisted anchor and promoted opportunities with separated score and confidence."""
+    return list_opportunities_from_db(db=db, sector=sector, owner_id=owner_id)
 
 
 @router.get(
@@ -92,12 +117,20 @@ def list_opportunities(
     response_model=OpportunityDetailSchema,
     tags=["opportunities"],
 )
-def get_opportunity_detail(opportunity_id: str) -> OpportunityDetailSchema:
+def get_opportunity_detail(
+    opportunity_id: str,
+    db: DbSession,
+    owner_id: WorkspaceOwner,
+) -> OpportunityDetailSchema:
     """Return full evidence, trade observations, process routes, and unknowns for an opportunity."""
-    for opp in get_all_opportunities():
-        if opp.opportunity_id == opportunity_id:
-            return opp
-    raise HTTPException(status_code=404, detail=f"Opportunity '{opportunity_id}' not found.")
+    detail = get_opportunity_detail_from_db(
+        db=db,
+        opportunity_id=opportunity_id,
+        owner_id=owner_id,
+    )
+    if detail is None:
+        raise HTTPException(status_code=404, detail=f"Opportunity '{opportunity_id}' not found.")
+    return detail
 
 
 @router.get(
@@ -110,7 +143,10 @@ def list_findings(
     category: str | None = Query(default=None, description="Optional category filter"),
 ) -> list[EvidenceFindingSchema]:
     """List structured evidence findings with provenance, freshness, and conflicts."""
+    ensure_anchor_workspace_seeded(db)
     by_id: dict[str, EvidenceFindingSchema] = {f.finding_id: f for f in ANCHOR_FINDINGS}
+    for f in load_findings_from_db(db):
+        by_id[f.finding_id] = f
     for f in get_emitted_trade_findings(db=db):
         by_id[f.finding_id] = f
     combined = list(by_id.values())
@@ -152,15 +188,20 @@ def list_sources(db: DbSession) -> list[SourceRecordSchema]:
     response_model=CommandCentreResponse,
     tags=["command-centre"],
 )
-def get_command_centre(db: DbSession) -> CommandCentreResponse:
+def get_command_centre(db: DbSession, owner_id: WorkspaceOwner) -> CommandCentreResponse:
     """Return Phase 1 Command Centre overview derived from canonical records."""
+    ensure_anchor_workspace_seeded(db)
     now = datetime.now(UTC)
     sources = _hydrated_sources(now=now, db=db)
     stale_sources = [src for src in sources if src.freshness == "stale_data"]
-    summaries = [to_opportunity_summary(opp) for opp in get_all_opportunities()]
+    summaries = list_opportunities_from_db(db=db, owner_id=owner_id)
     all_findings = list_findings(category=None, db=db)
     conflicting_findings = [f for f in all_findings if f.conflicts]
     needs_review_findings = [f for f in all_findings if f.status == "needs_validation"]
+    db_trades = [
+        t for t in load_trade_observations_from_db(db) if t.observation_id.startswith("trade-demo-")
+    ]
+    top_import_signals = db_trades or ANCHOR_TRADE_OBSERVATIONS
 
     review_queue: list[ReviewQueueItemSchema] = []
     for opp in summaries:
@@ -215,7 +256,7 @@ def get_command_centre(db: DbSession) -> CommandCentreResponse:
         conflicting_claims_count=len(conflicting_findings),
         stale_sources_count=len(stale_sources),
         review_queue=review_queue,
-        top_import_signals=ANCHOR_TRADE_OBSERVATIONS,
+        top_import_signals=top_import_signals,
         opportunities=summaries,
     )
 
@@ -225,15 +266,122 @@ def get_command_centre(db: DbSession) -> CommandCentreResponse:
     response_model=ResearchAskResponse,
     tags=["research-canvas"],
 )
-def post_research_ask(payload: ResearchAskRequest) -> ResearchAskResponse:
-    """Answer natural-language questions strictly from stored platform evidence."""
+def post_research_ask(
+    payload: ResearchAskRequest,
+    db: DbSession,
+    owner_id: WorkspaceOwner,
+) -> ResearchAskResponse:
+    """Answer natural-language questions strictly from stored platform evidence and log history."""
+    ensure_anchor_workspace_seeded(db)
     settings = get_settings()
     provider = get_model_provider(settings.ai_provider)
-    return answer_research_question(
+    response = answer_research_question(
         question=payload.question,
         provider=provider,
         opportunity_id=payload.opportunity_id,
+        db=db,
     )
+    save_research_history_in_db(
+        db=db,
+        question=payload.question,
+        opportunity_id=payload.opportunity_id,
+        response=response,
+        owner_id=owner_id,
+    )
+    return response
+
+
+@router.get(
+    "/api/v1/research/history",
+    response_model=list[ResearchHistoryItemSchema],
+    tags=["research-canvas"],
+)
+def get_research_history(
+    db: DbSession,
+    owner_id: WorkspaceOwner,
+    limit: int = Query(default=25, ge=1, le=100),
+) -> list[ResearchHistoryItemSchema]:
+    """List persisted Research Canvas Q&A history for the active workspace."""
+    return list_research_history_from_db(db=db, owner_id=owner_id, limit=limit)
+
+
+@router.get(
+    "/api/v1/research/pins",
+    response_model=list[PinnedEvidenceSchema],
+    tags=["research-canvas"],
+)
+def get_research_pins(
+    db: DbSession,
+    owner_id: WorkspaceOwner,
+) -> list[PinnedEvidenceSchema]:
+    """List persisted pinned evidence findings for the active workspace."""
+    return list_pinned_findings_from_db(db=db, owner_id=owner_id)
+
+
+@router.post(
+    "/api/v1/research/pins/{finding_id}",
+    response_model=PinnedEvidenceSchema,
+    status_code=201,
+    tags=["research-canvas"],
+)
+def post_research_pin(
+    finding_id: str,
+    db: DbSession,
+    owner_id: WorkspaceOwner,
+    payload: PinCreateRequest | None = None,
+) -> PinnedEvidenceSchema:
+    """Pin a canonical evidence finding into PostgreSQL for this workspace."""
+    try:
+        return pin_finding_in_db(db=db, finding_id=finding_id, payload=payload, owner_id=owner_id)
+    except ValueError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+
+@router.delete(
+    "/api/v1/research/pins/{finding_id}",
+    tags=["research-canvas"],
+)
+def delete_research_pin(
+    finding_id: str,
+    db: DbSession,
+    owner_id: WorkspaceOwner,
+) -> dict[str, bool]:
+    """Unpin an evidence finding from the active workspace."""
+    return {"unpinned": unpin_finding_in_db(db=db, finding_id=finding_id, owner_id=owner_id)}
+
+
+@router.get(
+    "/api/v1/research/compare",
+    response_model=CompareSelectionResponse,
+    tags=["opportunities"],
+)
+def get_research_compare(
+    db: DbSession,
+    owner_id: WorkspaceOwner,
+) -> CompareSelectionResponse:
+    """Get persisted Opportunity Explorer side-by-side compare selections."""
+    return list_compare_selection_from_db(db=db, owner_id=owner_id)
+
+
+@router.put(
+    "/api/v1/research/compare",
+    response_model=CompareSelectionResponse,
+    tags=["opportunities"],
+)
+def put_research_compare(
+    payload: CompareSelectionRequest,
+    db: DbSession,
+    owner_id: WorkspaceOwner,
+) -> CompareSelectionResponse:
+    """Persist up to 3 Opportunity Explorer compare selections."""
+    try:
+        return replace_compare_selection_in_db(
+            db=db,
+            opportunity_ids=payload.opportunity_ids,
+            owner_id=owner_id,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
 
 
 @router.get(
@@ -241,9 +389,12 @@ def post_research_ask(payload: ResearchAskRequest) -> ResearchAskResponse:
     response_model=list[ResearchNoteSchema],
     tags=["research-canvas"],
 )
-def get_research_notes() -> list[ResearchNoteSchema]:
+def get_research_notes(
+    db: DbSession,
+    owner_id: WorkspaceOwner,
+) -> list[ResearchNoteSchema]:
     """List saved research notes attached to pinned findings."""
-    return list_research_notes()
+    return list_notes_from_db(db=db, owner_id=owner_id)
 
 
 @router.post(
@@ -252,10 +403,14 @@ def get_research_notes() -> list[ResearchNoteSchema]:
     status_code=201,
     tags=["research-canvas"],
 )
-def post_research_note(payload: ResearchNoteCreate) -> ResearchNoteSchema:
+def post_research_note(
+    payload: ResearchNoteCreate,
+    db: DbSession,
+    owner_id: WorkspaceOwner,
+) -> ResearchNoteSchema:
     """Create a research note linked to valid finding IDs."""
     try:
-        return create_research_note(payload)
+        return create_note_in_db(db=db, payload=payload, owner_id=owner_id)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
@@ -266,10 +421,14 @@ def post_research_note(payload: ResearchNoteCreate) -> ResearchNoteSchema:
     status_code=201,
     tags=["research-canvas"],
 )
-def post_promote_candidate(payload: PromoteCandidateRequest) -> PromoteCandidateResponse:
+def post_promote_candidate(
+    payload: PromoteCandidateRequest,
+    db: DbSession,
+    owner_id: WorkspaceOwner,
+) -> PromoteCandidateResponse:
     """Promote an evidence finding into a gated, human-review-pending candidate."""
     try:
-        return promote_finding_to_candidate(payload)
+        return promote_finding_to_candidate_in_db(db=db, payload=payload, owner_id=owner_id)
     except ValueError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
 

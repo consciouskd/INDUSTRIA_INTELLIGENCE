@@ -1,7 +1,5 @@
 """Runtime Agent 1: Import Intelligence (India-China & total HS trade flow analysis)."""
 
-import hashlib
-import json
 import time
 from dataclasses import dataclass
 from datetime import UTC, date, datetime
@@ -11,6 +9,11 @@ from uuid import uuid4
 import httpx
 from sqlalchemy.orm import Session
 
+from app.connectors.un_comtrade import (
+    INDIA_COMTRADE_REPORTER_CODE,
+    fetch_un_comtrade_raw,
+    redact_secrets,
+)
 from app.core.config import get_settings
 from app.providers.base import ModelProvider
 from app.schemas.domain import (
@@ -38,7 +41,6 @@ AGENT_CHARTER = (
 )
 CADENCE = "monthly"
 PERMITTED_SOURCE_TYPES = ("official_trade_portal", "un_comtrade_api", "curated_trade_snapshot")
-INDIA_COMTRADE_REPORTER_CODE = "699"  # UN Comtrade code for India (1975-present); 356 expired 1974
 
 
 @dataclass(frozen=True)
@@ -341,51 +343,6 @@ def build_snapshot_observations(
     return results
 
 
-def _request_comtrade_with_retry(
-    url: str,
-    params: dict[str, str],
-    headers: dict[str, str],
-    timeout_seconds: int,
-    max_retries: int = 2,
-    client: httpx.Client | None = None,
-) -> tuple[dict[str, Any] | None, str | None]:
-    """Execute bounded GET against UN Comtrade with retry/backoff on 429/5xx/timeouts."""
-    last_error = "unknown error"
-    owns_client = client is None
-    active_client = client or httpx.Client(timeout=timeout_seconds)
-
-    try:
-        for attempt in range(max_retries + 1):
-            try:
-                resp = active_client.get(url, params=params, headers=headers)
-                if resp.status_code == 429 or resp.status_code >= 500:
-                    last_error = f"HTTP {resp.status_code}"
-                    if attempt < max_retries:
-                        time.sleep(0.5 * (attempt + 1))
-                        continue
-                    return None, f"UN Comtrade returned {last_error} after retries."
-                resp.raise_for_status()
-                payload = resp.json()
-                if not isinstance(payload, dict):
-                    return None, "Unexpected non-object JSON payload from UN Comtrade."
-                if payload.get("error"):
-                    return None, f"UN Comtrade API error: {payload['error']}"
-                return payload, None
-            except (httpx.TimeoutException, httpx.TransportError, ValueError) as exc:
-                last_error = f"{type(exc).__name__}: {exc}"
-                if attempt < max_retries:
-                    time.sleep(0.5 * (attempt + 1))
-                    continue
-                return None, f"UN Comtrade request failed ({last_error})."
-            except httpx.HTTPStatusError as exc:
-                return None, f"UN Comtrade HTTP {exc.response.status_code}."
-    finally:
-        if owns_client:
-            active_client.close()
-
-    return None, last_error
-
-
 def parse_un_comtrade_payload(
     raw_data: list[dict[str, Any]],
     source_id: str,
@@ -514,80 +471,64 @@ def fetch_un_comtrade_observations(
     subscription_key: str | None = None,
     period: str = "2024",
     client: httpx.Client | None = None,
-) -> tuple[list[TradeObservationSchema], list[SourceRecordSchema], str, str | None]:
+) -> tuple[
+    list[TradeObservationSchema], list[SourceRecordSchema], str, str | None, list[str]
+]:
     """Fetch live UN Comtrade annual HS imports for India (reporter 699)."""
-    cmd_param = ",".join(code[:6] for code in hs_codes)
-    params = {
-        "reporterCode": INDIA_COMTRADE_REPORTER_CODE,
-        "cmdCode": cmd_param,
-        "partnerCode": "0,156",
-        "partner2Code": "0",
-        "customsCode": "C00",
-        "motCode": "0",
-        "flowCode": "M",
-        "period": period.replace("CY", ""),
-    }
-
-    if subscription_key and subscription_key.strip():
-        url = "https://comtradeapi.un.org/data/v1/get/C/A/HS"
-        headers = {"Ocp-Apim-Subscription-Key": subscription_key.strip()}
-        mode = "un_comtrade_live"
-        source_id = f"src-comtrade-live-cy{params['period']}"
-    else:
-        url = "https://comtradeapi.un.org/public/v1/preview/C/A/HS"
-        headers = {}
-        mode = "un_comtrade_public_preview"
-        source_id = f"src-comtrade-preview-cy{params['period']}"
-
-    payload, err = _request_comtrade_with_retry(
-        url=url,
-        params=params,
-        headers=headers,
+    res = fetch_un_comtrade_raw(
+        hs_codes=hs_codes,
+        period=period,
+        subscription_key=subscription_key,
         timeout_seconds=get_settings().ai_request_timeout_seconds,
         client=client,
     )
-    if err or payload is None:
-        return [], [], "curated_snapshot", err
+    if res.error:
+        return [], [], "curated_snapshot", res.error, res.warnings
+    if not res.raw_rows:
+        return [], [], "curated_snapshot", "UN Comtrade returned 0 records.", res.warnings
 
-    raw_data = payload.get("data", [])
-    if not isinstance(raw_data, list) or not raw_data:
-        return [], [], "curated_snapshot", "UN Comtrade returned 0 records."
-
-    now = datetime.now(UTC)
-    content_hash = hashlib.sha256(
-        json.dumps(raw_data, sort_keys=True, default=str).encode("utf-8")
-    ).hexdigest()
-
-    observations = parse_un_comtrade_payload(raw_data, source_id=source_id, retrieved_at=now)
+    clean_period = period.replace("CY", "").strip()
+    source_id = (
+        f"src-comtrade-live-cy{clean_period}"
+        if res.source_mode == "un_comtrade_live"
+        else f"src-comtrade-preview-cy{clean_period}"
+    )
+    observations = parse_un_comtrade_payload(
+        res.raw_rows, source_id=source_id, retrieved_at=res.retrieved_at
+    )
     if not observations:
         return (
             [],
             [],
             "curated_snapshot",
             "No valid World/China pairs mapped from UN Comtrade response.",
+            res.warnings,
         )
 
     source_record = SourceRecordSchema(
         source_id=source_id,
         canonical_url=(
-            f"{url}?reporterCode={INDIA_COMTRADE_REPORTER_CODE}"
-            f"&period={params['period']}&flowCode=M"
+            f"{res.source_endpoint}?reporterCode={INDIA_COMTRADE_REPORTER_CODE}"
+            f"&period={clean_period}&flowCode=M"
         ),
-        title=f"UN Comtrade Official Annual HS Imports — India (CY{params['period']})",
+        title=f"UN Comtrade Official Annual HS Imports — India (CY{clean_period})",
         publisher="United Nations Statistics Division (UN Comtrade)",
         source_type="un_comtrade_api",
         cadence="annual",
-        publication_date=now.date(),
-        retrieved_at=now,
-        content_hash=f"sha256:{content_hash}",
-        license_notes="UN Comtrade API v1 public/developer feed; Calendar Year annual totals.",
+        publication_date=res.retrieved_at.date(),
+        retrieved_at=res.retrieved_at,
+        content_hash=res.content_hash,
+        license_notes=(
+            "UN Comtrade API v1 feed; Calendar Year annual totals. "
+            f"Pages={res.pages_fetched}, RawRows={len(res.raw_rows)}."
+        ),
         quality_tier="primary_official",
         limitations=(
             "Annual Calendar Year (CY) CIF USD values; INR conversion omitted until "
             "RBI reference rate is linked. Rest-of-World derived as World minus China."
         ),
     )
-    return observations, [source_record], mode, None
+    return observations, [source_record], res.source_mode, None, res.warnings
 
 
 def run_import_intelligence_agent(
@@ -608,23 +549,22 @@ def run_import_intelligence_agent(
     if req.use_live_comtrade:
         key_secret = settings.un_comtrade_subscription_key
         key_val = key_secret.get_secret_value() if key_secret else None
-        if not key_val:
-            warnings.append(
-                "UN_COMTRADE_SUBSCRIPTION_KEY not set; queried unauthenticated "
-                "UN Comtrade public preview API (500-row limit)."
-            )
         target_period = (
             req.periods[0].replace("CY", "")
             if req.periods and req.periods[0].startswith(("20", "CY20"))
             else "2024"
         )
-        live_obs, live_sources, live_mode, warn = fetch_un_comtrade_observations(
-            hs_codes=req.hs_codes or list(HS_CORRIDOR_MAP.keys()),
-            subscription_key=key_val,
-            period=target_period,
+        live_obs, live_sources, live_mode, warn, connector_warnings = (
+            fetch_un_comtrade_observations(
+                hs_codes=req.hs_codes or list(HS_CORRIDOR_MAP.keys()),
+                subscription_key=key_val,
+                period=target_period,
+            )
         )
+        for cw in connector_warnings:
+            warnings.append(redact_secrets(cw, key_val))
         if warn:
-            warnings.append(warn)
+            warnings.append(redact_secrets(warn, key_val))
         if live_obs:
             observations = live_obs
             used_sources = live_sources

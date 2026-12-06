@@ -182,6 +182,15 @@ class OpportunityORM(Base):
     unknowns_json: Mapped[list[str]] = mapped_column(JSON, nullable=False, default=list)
     validation_checklist_json: Mapped[list[str]] = mapped_column(JSON, nullable=False, default=list)
     is_illustrative: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
+    owner_id: Mapped[str] = mapped_column(
+        String(120), nullable=False, default="default_workspace", index=True
+    )
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, default=utc_now
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, default=utc_now, onupdate=utc_now
+    )
 
 
 class OpportunityScoreORM(Base):
@@ -263,3 +272,97 @@ class AgentRunRecordORM(Base):
     warnings_json: Mapped[list[str]] = mapped_column(JSON, nullable=False, default=list)
     audit_event_id: Mapped[str] = mapped_column(String(120), nullable=False)
     is_illustrative: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
+
+
+class ResearchNoteORM(Base):
+    """Persistent user research note linked to pinned findings and/or opportunities."""
+
+    __tablename__ = "research_notes"
+
+    note_id: Mapped[str] = mapped_column(String(120), primary_key=True)
+    owner_id: Mapped[str] = mapped_column(
+        String(120), nullable=False, default="default_workspace", index=True
+    )
+    title: Mapped[str] = mapped_column(String(255), nullable=False)
+    body: Mapped[str] = mapped_column(Text, nullable=False)
+    pinned_finding_ids_json: Mapped[list[str]] = mapped_column(JSON, nullable=False, default=list)
+    opportunity_id: Mapped[str | None] = mapped_column(
+        String(120), ForeignKey("opportunities.opportunity_id", ondelete="SET NULL"), index=True
+    )
+    is_illustrative: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, default=utc_now
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, default=utc_now, onupdate=utc_now
+    )
+
+
+class PinnedEvidenceORM(Base):
+    """Persistent pinned evidence finding within a research workspace."""
+
+    __tablename__ = "pinned_evidence"
+    __table_args__ = (
+        UniqueConstraint("owner_id", "finding_id", name="uq_pinned_owner_finding"),
+    )
+
+    pin_id: Mapped[str] = mapped_column(String(120), primary_key=True)
+    owner_id: Mapped[str] = mapped_column(
+        String(120), nullable=False, default="default_workspace", index=True
+    )
+    finding_id: Mapped[str] = mapped_column(
+        String(120), ForeignKey("evidence_findings.finding_id", ondelete="CASCADE"), index=True
+    )
+    note: Mapped[str | None] = mapped_column(Text, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, default=utc_now
+    )
+
+
+class CompareSelectionORM(Base):
+    """Persistent side-by-side Opportunity Explorer compare selection."""
+
+    __tablename__ = "compare_selections"
+    __table_args__ = (
+        UniqueConstraint("owner_id", "opportunity_id", name="uq_compare_owner_opp"),
+    )
+
+    selection_id: Mapped[str] = mapped_column(String(120), primary_key=True)
+    owner_id: Mapped[str] = mapped_column(
+        String(120), nullable=False, default="default_workspace", index=True
+    )
+    opportunity_id: Mapped[str] = mapped_column(
+        String(120), ForeignKey("opportunities.opportunity_id", ondelete="CASCADE"), index=True
+    )
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, default=utc_now
+    )
+
+
+class ResearchHistoryORM(Base):
+    """Persistent Research Canvas / Ask Industria Q&A log."""
+
+    __tablename__ = "research_history"
+
+    query_id: Mapped[str] = mapped_column(String(120), primary_key=True)
+    owner_id: Mapped[str] = mapped_column(
+        String(120), nullable=False, default="default_workspace", index=True
+    )
+    question: Mapped[str] = mapped_column(Text, nullable=False)
+    opportunity_id: Mapped[str | None] = mapped_column(
+        String(120), ForeignKey("opportunities.opportunity_id", ondelete="SET NULL"), index=True
+    )
+    evidence_status: Mapped[str] = mapped_column(String(32), nullable=False)
+    answer: Mapped[str] = mapped_column(Text, nullable=False)
+    citations_json: Mapped[list[dict[str, Any]]] = mapped_column(
+        JSON, nullable=False, default=list
+    )
+    conflicting_claims_detected: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=False
+    )
+    unknowns_noted_json: Mapped[list[str]] = mapped_column(JSON, nullable=False, default=list)
+    provider_used: Mapped[str] = mapped_column(String(64), nullable=False)
+    is_illustrative: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, default=utc_now
+    )

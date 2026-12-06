@@ -364,12 +364,62 @@ class ResearchNoteSchema(BaseModel):
     """Saved research note attached to evidence records."""
 
     note_id: str
+    owner_id: str = "default_workspace"
     title: str
     body: str
     pinned_finding_ids: list[str] = Field(default_factory=list)
     opportunity_id: str | None = None
     created_at: datetime
+    updated_at: datetime | None = None
     is_illustrative: bool = True
+
+
+class PinCreateRequest(BaseModel):
+    """Optional note when pinning an evidence finding."""
+
+    note: str | None = Field(default=None, max_length=500)
+
+
+class PinnedEvidenceSchema(BaseModel):
+    """Persistent pinned evidence finding for side-by-side comparison."""
+
+    pin_id: str
+    owner_id: str = "default_workspace"
+    finding_id: str
+    note: str | None = None
+    created_at: datetime
+    finding: EvidenceFindingSchema | None = None
+
+
+class CompareSelectionRequest(BaseModel):
+    """Replace active side-by-side compare opportunity IDs (up to 3)."""
+
+    opportunity_ids: list[str] = Field(default_factory=list, max_length=3)
+
+
+class CompareSelectionResponse(BaseModel):
+    """Persisted Opportunity Explorer compare selection."""
+
+    owner_id: str = "default_workspace"
+    opportunity_ids: list[str] = Field(default_factory=list)
+    updated_at: datetime
+
+
+class ResearchHistoryItemSchema(BaseModel):
+    """Persisted Research Canvas Q&A history item."""
+
+    query_id: str
+    owner_id: str = "default_workspace"
+    question: str
+    opportunity_id: str | None = None
+    evidence_status: Literal["grounded", "insufficient_evidence"]
+    answer: str
+    citations: list[CitationRefSchema] = Field(default_factory=list)
+    conflicting_claims_detected: bool = False
+    unknowns_noted: list[str] = Field(default_factory=list)
+    provider_used: str
+    is_illustrative: bool = True
+    created_at: datetime
 
 
 class PromoteCandidateRequest(BaseModel):

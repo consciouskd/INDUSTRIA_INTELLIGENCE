@@ -886,6 +886,8 @@ def seed_anchor_fixtures(db: Session) -> None:
             if existing is None:
                 db.add(EntityAliasORM(entity_id=ent.entity_id, alias_text=alias))
 
+    db.flush()
+
     for opp in ANCHOR_OPPORTUNITIES:
         db.merge(
             OpportunityORM(
@@ -903,6 +905,7 @@ def seed_anchor_fixtures(db: Session) -> None:
                 is_illustrative=opp.is_illustrative,
             )
         )
+        db.flush()
         db.merge(
             OpportunityScoreORM(
                 score_id=f"score-{opp.opportunity_id}",
@@ -949,27 +952,47 @@ def seed_anchor_fixtures(db: Session) -> None:
                 )
             )
         for trade in opp.trade_observations:
-            db.merge(
-                TradeObservationORM(
-                    observation_id=trade.observation_id,
-                    opportunity_id=opp.opportunity_id,
+            existing_trade = (
+                db.query(TradeObservationORM)
+                .filter_by(
                     hs_code=trade.hs_code,
-                    hs_revision=trade.hs_revision,
-                    commodity_name=trade.commodity_name,
                     period=trade.period,
                     origin_country=trade.origin_country,
-                    is_china=trade.is_china,
-                    import_value_usd=trade.import_value_usd,
-                    import_value_inr_crore=trade.import_value_inr_crore,
-                    quantity=trade.quantity,
-                    quantity_unit=trade.quantity_unit,
-                    china_share_pct=trade.china_share_pct,
-                    yoy_growth_pct=trade.yoy_growth_pct,
-                    policy_levers_json=trade.policy_levers,
-                    source_id=trade.source_id,
                     is_illustrative=trade.is_illustrative,
                 )
+                .first()
             )
+            if existing_trade is None:
+                db.merge(
+                    TradeObservationORM(
+                        observation_id=trade.observation_id,
+                        opportunity_id=opp.opportunity_id,
+                        hs_code=trade.hs_code,
+                        hs_revision=trade.hs_revision,
+                        commodity_name=trade.commodity_name,
+                        period=trade.period,
+                        origin_country=trade.origin_country,
+                        is_china=trade.is_china,
+                        import_value_usd=trade.import_value_usd,
+                        import_value_inr_crore=trade.import_value_inr_crore,
+                        quantity=trade.quantity,
+                        quantity_unit=trade.quantity_unit,
+                        china_share_pct=trade.china_share_pct,
+                        yoy_growth_pct=trade.yoy_growth_pct,
+                        policy_levers_json=trade.policy_levers,
+                        source_id=trade.source_id,
+                        publication_date=trade.publication_date,
+                        retrieved_at=trade.retrieved_at,
+                        is_illustrative=trade.is_illustrative,
+                    )
+                )
+            else:
+                if existing_trade.opportunity_id is None:
+                    existing_trade.opportunity_id = opp.opportunity_id
+                if existing_trade.publication_date is None and trade.publication_date is not None:
+                    existing_trade.publication_date = trade.publication_date
+                if existing_trade.retrieved_at is None and trade.retrieved_at is not None:
+                    existing_trade.retrieved_at = trade.retrieved_at
         for route in opp.process_routes:
             db.merge(
                 ProcessRouteORM(

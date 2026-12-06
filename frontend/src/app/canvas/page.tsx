@@ -19,8 +19,12 @@ import {
   askResearchCanvas,
   createResearchNote,
   fetchFindings,
+  fetchPinnedEvidence,
+  fetchResearchHistory,
   fetchResearchNotes,
+  pinEvidenceFinding,
   promoteFindingToCandidate,
+  unpinEvidenceFinding,
 } from "@/lib/api";
 import type {
   CitationRef,
@@ -65,12 +69,16 @@ export default function ResearchCanvasPage() {
     setLoadingWorkspace(true);
     setWorkspaceError(null);
     try {
-      const [findingsData, notesData] = await Promise.all([
+      const [findingsData, notesData, pinsData, historyData] = await Promise.all([
         fetchFindings(),
         fetchResearchNotes(),
+        fetchPinnedEvidence(),
+        fetchResearchHistory(),
       ]);
       setAllFindings(findingsData);
       setNotes(notesData);
+      setPinnedIds(pinsData.map((pin) => pin.finding_id));
+      setResponses(historyData);
     } catch (error) {
       setWorkspaceError(
         error instanceof Error ? error.message : "Unable to load Research Canvas workspace."
@@ -105,10 +113,24 @@ export default function ResearchCanvasPage() {
     }
   };
 
-  const togglePin = (findingId: string) => {
-    setPinnedIds((prev) =>
-      prev.includes(findingId) ? prev.filter((id) => id !== findingId) : [...prev, findingId]
-    );
+  const togglePin = async (findingId: string) => {
+    const currentlyPinned = pinnedIds.includes(findingId);
+    const nextIds = currentlyPinned
+      ? pinnedIds.filter((id) => id !== findingId)
+      : [...pinnedIds, findingId];
+    setPinnedIds(nextIds);
+    try {
+      if (currentlyPinned) {
+        await unpinEvidenceFinding(findingId);
+      } else {
+        await pinEvidenceFinding(findingId);
+      }
+    } catch (error) {
+      setPinnedIds(pinnedIds);
+      setWorkspaceError(
+        error instanceof Error ? error.message : "Unable to persist pinned finding."
+      );
+    }
   };
 
   const handleSaveNote = async (e: React.FormEvent) => {

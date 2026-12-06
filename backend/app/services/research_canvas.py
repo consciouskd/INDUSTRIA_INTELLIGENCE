@@ -4,12 +4,15 @@ import re
 from datetime import UTC, datetime
 from uuid import uuid4
 
+from sqlalchemy.orm import Session
+
 from app.fixtures.anchor_data import (
     ANCHOR_ENTITIES,
     ANCHOR_FINDINGS,
     ANCHOR_OPPORTUNITIES,
     ANCHOR_SOURCES,
 )
+from app.models.entities import EvidenceFindingORM
 from app.providers.base import ModelProvider
 from app.schemas.domain import (
     AuditEventSchema,
@@ -22,7 +25,9 @@ from app.schemas.domain import (
     ResearchNoteCreate,
     ResearchNoteSchema,
 )
+from app.services.research_store import ensure_anchor_workspace_seeded
 from app.services.scoring import evaluate_opportunity_score
+from app.services.trade_store import load_findings_from_db
 from app.services.validation import resolve_entity_alias
 
 STOPWORDS = {
@@ -177,8 +182,19 @@ def _extract_tokens(text: str) -> set[str]:
     return {tok for tok in raw_tokens if tok not in STOPWORDS}
 
 
-def _finding_to_opportunity_map() -> dict[str, str]:
+def _finding_to_opportunity_map(db: Session | None = None) -> dict[str, str]:
     mapping: dict[str, str] = {}
+    if db is not None:
+        rows = (
+            db.query(EvidenceFindingORM.finding_id, EvidenceFindingORM.opportunity_id)
+            .filter(EvidenceFindingORM.opportunity_id.is_not(None))
+            .all()
+        )
+        for fid, oid in rows:
+            if oid:
+                mapping.setdefault(fid, oid)
+        return mapping
+
     for opp in get_all_opportunities():
         for finding in opp.findings:
             mapping.setdefault(finding.finding_id, opp.opportunity_id)
@@ -189,6 +205,7 @@ def answer_research_question(
     question: str,
     provider: ModelProvider,
     opportunity_id: str | None = None,
+    db: Session | None = None,
 ) -> ResearchAskResponse:
     """Answer strictly from stored findings, surfacing conflicts and insufficient evidence."""
     tokens = _extract_tokens(question)
@@ -204,11 +221,18 @@ def answer_research_question(
             if matched_ent:
                 resolved_entity_ids.add(matched_ent.entity_id)
 
-    finding_opp_map = _finding_to_opportunity_map()
-    candidate_findings = ANCHOR_FINDINGS
+    if db is not None:
+        ensure_anchor_workspace_seeded(db)
+        finding_opp_map = _finding_to_opportunity_map(db=db)
+        all_findings = load_findings_from_db(db)
+    else:
+        finding_opp_map = _finding_to_opportunity_map()
+        all_findings = list(ANCHOR_FINDINGS)
+
+    candidate_findings = all_findings
     if opportunity_id:
         candidate_findings = [
-            f for f in ANCHOR_FINDINGS if finding_opp_map.get(f.finding_id) == opportunity_id
+            f for f in all_findings if finding_opp_map.get(f.finding_id) == opportunity_id
         ]
 
     scored_matches: list[tuple[int, EvidenceFindingSchema]] = []
@@ -314,5 +338,5 @@ def answer_research_question(
         conflicting_claims_detected=conflicting,
         unknowns_noted=unknowns_noted,
         provider_used=provider_health.provider,
-        is_illustrative=True,
+        is_illustrative=any(item.is_illustrative for item in matched),
     )

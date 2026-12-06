@@ -14,9 +14,10 @@ An interactive AI-powered industrial opportunity intelligence platform for India
    cp .env.example .env
    ```
 
-2. **Start PostgreSQL (pgvector) via Docker**
+2. **Start PostgreSQL (pgvector) via Docker & Run Migrations**
    ```bash
    docker compose up -d postgres
+   uv run --directory backend alembic upgrade head
    ```
 
 3. **Run Backend (FastAPI)**
@@ -25,6 +26,8 @@ An interactive AI-powered industrial opportunity intelligence platform for India
    uv sync
    uv run uvicorn app.main:app --reload
    ```
+   - Optional live UN Comtrade Data API access (100,000 rows/request): set `UN_COMTRADE_SUBSCRIPTION_KEY` in `.env` (kept out of Git). When omitted, Agent 1 falls back to UN Comtrade Public Preview (500 rows/request) or the curated illustrative snapshot.
+   - Research Canvas workspace state (opportunities, notes, pinned findings, Q&A history, compare selections, and promoted candidates) persists in PostgreSQL (`X-Workspace-Id` optional header, defaulting to `default_workspace`).
 
 4. **Run Frontend (Next.js)**
    ```bash

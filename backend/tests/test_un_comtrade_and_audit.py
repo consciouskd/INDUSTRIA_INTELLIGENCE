@@ -134,7 +134,7 @@ def test_comtrade_fetcher_uses_reporter_699_and_retries_429() -> None:
         return httpx.Response(200, json={"count": 2, "data": SAMPLE_COMTRADE_DATA[:2]})
 
     with httpx.Client(transport=httpx.MockTransport(handler)) as client:
-        obs, sources, mode, err = fetch_un_comtrade_observations(
+        obs, sources, mode, err, warnings = fetch_un_comtrade_observations(
             hs_codes=["85076000"],
             subscription_key=None,
             period="2024",
@@ -144,6 +144,7 @@ def test_comtrade_fetcher_uses_reporter_699_and_retries_429() -> None:
     assert attempts["count"] == 2
     assert err is None
     assert mode == "un_comtrade_public_preview"
+    assert any("UN_COMTRADE_SUBSCRIPTION_KEY" in w for w in warnings)
     assert len(obs) == 2
     assert sources[0].content_hash is not None
     assert sources[0].content_hash.startswith("sha256:")

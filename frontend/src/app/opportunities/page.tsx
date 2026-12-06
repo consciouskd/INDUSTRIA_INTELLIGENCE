@@ -8,7 +8,7 @@ import { AppShell } from "@/components/AppShell";
 import { InfoTooltip } from "@/components/InfoTooltip";
 import { ScoreStatusBadge, TrlBadge } from "@/components/SemanticBadge";
 import { EmptyState, ErrorState, LoadingState } from "@/components/StateFeedback";
-import { fetchOpportunities } from "@/lib/api";
+import { fetchCompareSelection, fetchOpportunities, saveCompareSelection } from "@/lib/api";
 import type { OpportunitySummary, ScaleTier } from "@/types/domain";
 
 type LoadState =
@@ -30,8 +30,12 @@ function OpportunityExplorerContent() {
   const loadOpportunities = useCallback(async () => {
     setState({ kind: "loading" });
     try {
-      const items = await fetchOpportunities();
+      const [items, compare] = await Promise.all([
+        fetchOpportunities(),
+        fetchCompareSelection(),
+      ]);
       setState({ kind: "ready", items });
+      setSelectedIds(compare.opportunity_ids);
     } catch (error) {
       setState({
         kind: "error",
@@ -71,14 +75,31 @@ function OpportunityExplorerContent() {
     return state.items.filter((item) => selectedIds.includes(item.opportunity_id));
   }, [state, selectedIds]);
 
-  const toggleCompare = (opportunityId: string) => {
-    setSelectedIds((prev) =>
-      prev.includes(opportunityId)
-        ? prev.filter((id) => id !== opportunityId)
-        : prev.length < 3
-          ? [...prev, opportunityId]
-          : prev
-    );
+  const toggleCompare = async (opportunityId: string) => {
+    const prev = selectedIds;
+    const next = prev.includes(opportunityId)
+      ? prev.filter((id) => id !== opportunityId)
+      : prev.length < 3
+        ? [...prev, opportunityId]
+        : prev;
+    if (next === prev) return;
+    setSelectedIds(next);
+    try {
+      const saved = await saveCompareSelection(next);
+      setSelectedIds(saved.opportunity_ids);
+    } catch {
+      setSelectedIds(prev);
+    }
+  };
+
+  const clearCompare = async () => {
+    const prev = selectedIds;
+    setSelectedIds([]);
+    try {
+      await saveCompareSelection([]);
+    } catch {
+      setSelectedIds(prev);
+    }
   };
 
   const resetFilters = () => {
@@ -189,7 +210,7 @@ function OpportunityExplorerContent() {
               </h2>
               <button
                 type="button"
-                onClick={() => setSelectedIds([])}
+                onClick={() => void clearCompare()}
                 className="inline-flex items-center gap-1 rounded-md px-2 py-1 text-xs font-medium text-[var(--text-secondary)] hover:bg-[var(--bg-subtle)]"
               >
                 <X className="h-3.5 w-3.5" aria-hidden="true" />

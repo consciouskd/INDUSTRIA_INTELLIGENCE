@@ -5,8 +5,8 @@ from collections.abc import Generator
 import pytest
 from fastapi.testclient import TestClient
 
-from app.agents import import_intelligence
 from app.agents.import_intelligence import reset_import_agent_state
+from app.connectors import un_comtrade
 from app.main import app
 from app.services.import_flows import build_import_flows
 
@@ -83,10 +83,10 @@ def test_import_intelligence_agent_run_is_idempotent_and_persisted() -> None:
 def test_live_comtrade_network_failure_falls_back_with_warning(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    def _mock_fail(*args: object, **kwargs: object) -> tuple[None, str]:
-        return None, "UN Comtrade request failed (TimeoutException)."
+    def _mock_fail(*args: object, **kwargs: object) -> tuple[None, None, str]:
+        return None, None, "UN Comtrade request failed (TimeoutException)."
 
-    monkeypatch.setattr(import_intelligence, "_request_comtrade_with_retry", _mock_fail)
+    monkeypatch.setattr(un_comtrade, "_request_page_with_retry", _mock_fail)
 
     res = client.post("/api/v1/agents/import-intelligence/run", json={"use_live_comtrade": True})
     assert res.status_code == 201

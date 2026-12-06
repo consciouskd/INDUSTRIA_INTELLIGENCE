@@ -284,12 +284,36 @@ export interface ResearchAskResponse {
 
 export interface ResearchNote {
   note_id: string;
+  owner_id?: string;
   title: string;
   body: string;
   pinned_finding_ids: string[];
   opportunity_id: string | null;
   created_at: string;
+  updated_at?: string | null;
   is_illustrative: boolean;
+}
+
+export interface PinnedEvidence {
+  pin_id: string;
+  owner_id: string;
+  finding_id: string;
+  note: string | null;
+  created_at: string;
+  finding: EvidenceFinding | null;
+}
+
+export interface CompareSelection {
+  owner_id: string;
+  opportunity_ids: string[];
+  updated_at: string;
+}
+
+export interface ResearchHistoryItem extends ResearchAskResponse {
+  query_id: string;
+  owner_id: string;
+  opportunity_id: string | null;
+  created_at: string;
 }
 
 export interface PromoteCandidateResponse {

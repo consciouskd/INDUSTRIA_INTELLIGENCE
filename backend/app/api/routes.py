@@ -1,8 +1,10 @@
 """Versioned API routes for system status, opportunities, findings, and Research Canvas."""
 
 from datetime import UTC, datetime
+from typing import Annotated
 
-from fastapi import APIRouter, HTTPException, Query
+from fastapi import APIRouter, Depends, HTTPException, Query
+from sqlalchemy.orm import Session
 
 from app.agents.import_intelligence import (
     SNAPSHOT_SOURCES,
@@ -11,6 +13,7 @@ from app.agents.import_intelligence import (
     run_import_intelligence_agent,
 )
 from app.core.config import get_settings
+from app.db.session import get_db
 from app.fixtures.anchor_data import (
     ANCHOR_FINDINGS,
     ANCHOR_SOURCES,
@@ -44,9 +47,11 @@ from app.services.research_canvas import (
     list_research_notes,
     promote_finding_to_candidate,
 )
+from app.services.trade_store import load_sources_from_db
 from app.services.validation import compute_freshness_state
 
 router = APIRouter()
+DbSession = Annotated[Session, Depends(get_db)]
 
 
 @router.get("/health", response_model=SystemStatusResponse, tags=["system"])
@@ -101,26 +106,35 @@ def get_opportunity_detail(opportunity_id: str) -> OpportunityDetailSchema:
     tags=["findings"],
 )
 def list_findings(
+    db: DbSession,
     category: str | None = Query(default=None, description="Optional category filter"),
 ) -> list[EvidenceFindingSchema]:
     """List structured evidence findings with provenance, freshness, and conflicts."""
-    combined = [*ANCHOR_FINDINGS, *get_emitted_trade_findings()]
+    by_id: dict[str, EvidenceFindingSchema] = {f.finding_id: f for f in ANCHOR_FINDINGS}
+    for f in get_emitted_trade_findings(db=db):
+        by_id[f.finding_id] = f
+    combined = list(by_id.values())
     if not category:
         return combined
     needle = category.strip().casefold()
     return [item for item in combined if item.category.casefold() == needle]
 
 
-def _hydrated_sources(now: datetime | None = None) -> list[SourceRecordSchema]:
+def _hydrated_sources(
+    now: datetime | None = None, db: Session | None = None
+) -> list[SourceRecordSchema]:
     current = now or datetime.now(UTC)
-    return [
-        src.model_copy(
+    by_id: dict[str, SourceRecordSchema] = {}
+    for src in [*ANCHOR_SOURCES, *SNAPSHOT_SOURCES]:
+        by_id[src.source_id] = src.model_copy(
             update={
                 "freshness": compute_freshness_state(src.retrieved_at, src.cadence, now=current)
             }
         )
-        for src in [*ANCHOR_SOURCES, *SNAPSHOT_SOURCES]
-    ]
+    if db is not None:
+        for src in load_sources_from_db(db):
+            by_id[src.source_id] = src
+    return list(by_id.values())
 
 
 @router.get(
@@ -128,9 +142,9 @@ def _hydrated_sources(now: datetime | None = None) -> list[SourceRecordSchema]:
     response_model=list[SourceRecordSchema],
     tags=["sources"],
 )
-def list_sources() -> list[SourceRecordSchema]:
+def list_sources(db: DbSession) -> list[SourceRecordSchema]:
     """List canonical source records with live cadence-based freshness status."""
-    return _hydrated_sources()
+    return _hydrated_sources(db=db)
 
 
 @router.get(
@@ -138,14 +152,15 @@ def list_sources() -> list[SourceRecordSchema]:
     response_model=CommandCentreResponse,
     tags=["command-centre"],
 )
-def get_command_centre() -> CommandCentreResponse:
+def get_command_centre(db: DbSession) -> CommandCentreResponse:
     """Return Phase 1 Command Centre overview derived from canonical records."""
     now = datetime.now(UTC)
-    sources = _hydrated_sources(now=now)
+    sources = _hydrated_sources(now=now, db=db)
     stale_sources = [src for src in sources if src.freshness == "stale_data"]
     summaries = [to_opportunity_summary(opp) for opp in get_all_opportunities()]
-    conflicting_findings = [f for f in ANCHOR_FINDINGS if f.conflicts]
-    needs_review_findings = [f for f in ANCHOR_FINDINGS if f.status == "needs_validation"]
+    all_findings = list_findings(category=None, db=db)
+    conflicting_findings = [f for f in all_findings if f.conflicts]
+    needs_review_findings = [f for f in all_findings if f.status == "needs_validation"]
 
     review_queue: list[ReviewQueueItemSchema] = []
     for opp in summaries:
@@ -181,8 +196,7 @@ def get_command_centre() -> CommandCentreResponse:
                 kind="stale_source",
                 title=src.title,
                 reason=(
-                    f"Exceeded {src.cadence} freshness SLA "
-                    f"(retrieved {src.retrieved_at.date()})."
+                    f"Exceeded {src.cadence} freshness SLA (retrieved {src.retrieved_at.date()})."
                 ),
                 target_href="/observatory",
                 severity="medium",
@@ -266,6 +280,7 @@ def post_promote_candidate(payload: PromoteCandidateRequest) -> PromoteCandidate
     tags=["trade-flows"],
 )
 def get_trade_flows(
+    db: DbSession,
     period: str = Query(default="FY26-H1", description="Reporting period or 'all'"),
     hs_code: str | None = Query(default=None, description="Optional 8-digit HS code filter"),
     origin_filter: str = Query(
@@ -281,6 +296,7 @@ def get_trade_flows(
         hs_code=hs_code,
         origin_filter=origin_filter,
         min_china_share=min_china_share,
+        db=db,
     )
 
 
@@ -291,12 +307,13 @@ def get_trade_flows(
     tags=["agents"],
 )
 def trigger_import_intelligence_run(
+    db: DbSession,
     payload: ImportIntelligenceRunRequest | None = None,
 ) -> AgentRunRecordSchema:
-    """Execute the Import Intelligence agent and record run trail and findings."""
+    """Execute the Import Intelligence agent and persist run trail and findings."""
     settings = get_settings()
     provider = get_model_provider(settings.ai_provider)
-    return run_import_intelligence_agent(provider=provider, request=payload)
+    return run_import_intelligence_agent(provider=provider, request=payload, db=db)
 
 
 @router.get(
@@ -304,6 +321,6 @@ def trigger_import_intelligence_run(
     response_model=list[AgentRunRecordSchema],
     tags=["agents"],
 )
-def list_agent_runs() -> list[AgentRunRecordSchema]:
-    """List recorded runtime agent executions for Agent Observatory."""
-    return get_agent_runs()
+def list_agent_runs(db: DbSession) -> list[AgentRunRecordSchema]:
+    """List persisted runtime agent executions for Agent Observatory."""
+    return get_agent_runs(db=db)

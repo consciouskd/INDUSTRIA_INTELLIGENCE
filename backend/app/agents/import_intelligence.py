@@ -5,9 +5,11 @@ import json
 import time
 from dataclasses import dataclass
 from datetime import UTC, date, datetime
+from typing import Any
 from uuid import uuid4
 
 import httpx
+from sqlalchemy.orm import Session
 
 from app.core.config import get_settings
 from app.providers.base import ModelProvider
@@ -18,6 +20,12 @@ from app.schemas.domain import (
     ImportIntelligenceRunRequest,
     SourceRecordSchema,
     TradeObservationSchema,
+)
+from app.services.trade_store import (
+    load_agent_runs_from_db,
+    load_findings_from_db,
+    load_trade_observations_from_db,
+    persist_import_agent_batch,
 )
 from app.services.validation import compute_freshness_state
 
@@ -30,6 +38,7 @@ AGENT_CHARTER = (
 )
 CADENCE = "monthly"
 PERMITTED_SOURCE_TYPES = ("official_trade_portal", "un_comtrade_api", "curated_trade_snapshot")
+INDIA_COMTRADE_REPORTER_CODE = "699"  # UN Comtrade code for India (1975-present); 356 expired 1974
 
 
 @dataclass(frozen=True)
@@ -121,13 +130,14 @@ SNAPSHOT_SOURCES: list[SourceRecordSchema] = [
         publication_date=date(2026, 10, 25),
         retrieved_at=SNAPSHOT_TIMESTAMP,
         content_hash="sha256:curated_india_hs2022_v1",
-        license_notes="Illustrative development snapshot; connect UN Comtrade key for live pull.",
+        license_notes=(
+            "Illustrative development snapshot; use live UN Comtrade mode for verified CY data."
+        ),
         quality_tier="primary_official",
-        limitations="Illustrative baseline figures; verify against live DGCI&S / Comtrade portal.",
+        limitations="Illustrative baseline figures; FY periods must not be mixed with CY series.",
     )
 ]
 
-# Illustrative curated snapshot separating China from Rest of World per HS code & period
 _RAW_SNAPSHOT_ROWS: list[dict[str, object]] = [
     # FY26-H1
     {
@@ -259,24 +269,24 @@ _RAW_SNAPSHOT_ROWS: list[dict[str, object]] = [
     },
 ]
 
-_INGESTED_OBSERVATIONS: dict[tuple[str, str, str], TradeObservationSchema] = {}
+# Fallback memory cache used only when calling functions without a DB Session
+_INGESTED_OBSERVATIONS: dict[tuple[str, str, str, bool], TradeObservationSchema] = {}
 _EMITTED_FINDINGS: dict[str, EvidenceFindingSchema] = {}
 _AGENT_RUNS: list[AgentRunRecordSchema] = []
-_AGENT_AUDIT_EVENTS: list[AuditEventSchema] = []
 
 
 def reset_import_agent_state() -> None:
-    """Reset runtime agent ingestion store (used in tests)."""
+    """Reset in-memory fallback agent store (used in unit tests without DB)."""
     _INGESTED_OBSERVATIONS.clear()
     _EMITTED_FINDINGS.clear()
     _AGENT_RUNS.clear()
-    _AGENT_AUDIT_EVENTS.clear()
 
 
-def _build_snapshot_observations(
+def build_snapshot_observations(
     periods: list[str] | None = None,
     hs_codes: list[str] | None = None,
 ) -> list[TradeObservationSchema]:
+    """Build deterministic illustrative HS 2022 trade observations."""
     totals_by_key: dict[tuple[str, str], float] = {}
     china_by_key: dict[tuple[str, str], float] = {}
 
@@ -331,129 +341,326 @@ def _build_snapshot_observations(
     return results
 
 
-def _fetch_un_comtrade_observations(
-    subscription_key: str,
-    hs_codes: list[str],
-) -> tuple[list[TradeObservationSchema], str | None]:
-    """Query UN Comtrade API with bounded timeout and strict schema validation."""
-    url = "https://comtradeapi.un.org/data/v1/get/C/A/HS"
-    params = {
-        "reporterCode": "356",  # India
-        "cmdCode": ",".join(code[:6] for code in hs_codes),
-        "partnerCode": "0,156",  # World and China
-        "flowCode": "M",  # Imports
-        "period": "2024",
-    }
-    headers = {"Ocp-Apim-Subscription-Key": subscription_key}
+def _request_comtrade_with_retry(
+    url: str,
+    params: dict[str, str],
+    headers: dict[str, str],
+    timeout_seconds: int,
+    max_retries: int = 2,
+    client: httpx.Client | None = None,
+) -> tuple[dict[str, Any] | None, str | None]:
+    """Execute bounded GET against UN Comtrade with retry/backoff on 429/5xx/timeouts."""
+    last_error = "unknown error"
+    owns_client = client is None
+    active_client = client or httpx.Client(timeout=timeout_seconds)
 
     try:
-        with httpx.Client(timeout=get_settings().ai_request_timeout_seconds) as client:
-            resp = client.get(url, params=params, headers=headers)
-            resp.raise_for_status()
-            payload = resp.json()
-    except Exception as exc:
-        return [], f"Live UN Comtrade fetch failed ({type(exc).__name__}); using curated snapshot."
+        for attempt in range(max_retries + 1):
+            try:
+                resp = active_client.get(url, params=params, headers=headers)
+                if resp.status_code == 429 or resp.status_code >= 500:
+                    last_error = f"HTTP {resp.status_code}"
+                    if attempt < max_retries:
+                        time.sleep(0.5 * (attempt + 1))
+                        continue
+                    return None, f"UN Comtrade returned {last_error} after retries."
+                resp.raise_for_status()
+                payload = resp.json()
+                if not isinstance(payload, dict):
+                    return None, "Unexpected non-object JSON payload from UN Comtrade."
+                if payload.get("error"):
+                    return None, f"UN Comtrade API error: {payload['error']}"
+                return payload, None
+            except (httpx.TimeoutException, httpx.TransportError, ValueError) as exc:
+                last_error = f"{type(exc).__name__}: {exc}"
+                if attempt < max_retries:
+                    time.sleep(0.5 * (attempt + 1))
+                    continue
+                return None, f"UN Comtrade request failed ({last_error})."
+            except httpx.HTTPStatusError as exc:
+                return None, f"UN Comtrade HTTP {exc.response.status_code}."
+    finally:
+        if owns_client:
+            active_client.close()
 
-    raw_data = payload.get("data", []) if isinstance(payload, dict) else []
-    if not raw_data:
-        return [], "UN Comtrade returned 0 records for query; using curated snapshot."
+    return None, last_error
 
-    content_hash = hashlib.sha256(json.dumps(raw_data, sort_keys=True).encode()).hexdigest()
-    now = datetime.now(UTC)
-    parsed: list[TradeObservationSchema] = []
+
+def parse_un_comtrade_payload(
+    raw_data: list[dict[str, Any]],
+    source_id: str,
+    retrieved_at: datetime,
+) -> list[TradeObservationSchema]:
+    """Normalize UN Comtrade rows into China + Rest-of-World without double-counting."""
+    grouped: dict[tuple[str, str], dict[int, dict[str, Any]]] = {}
+
     for item in raw_data:
-        cmd = str(item.get("cmdCode", "")).ljust(8, "0")
-        if cmd not in HS_CORRIDOR_MAP:
+        if not isinstance(item, dict):
             continue
+        if item.get("partner2Code", 0) != 0:
+            continue
+        if str(item.get("customsCode", "C00")) != "C00":
+            continue
+        if int(item.get("motCode", 0) or 0) != 0:
+            continue
+
+        cmd_raw = str(item.get("cmdCode", "")).strip()
+        cmd8 = cmd_raw.ljust(8, "0") if len(cmd_raw) == 6 else cmd_raw
+        if cmd8 not in HS_CORRIDOR_MAP:
+            continue
+
         partner = int(item.get("partnerCode", -1))
         if partner not in (0, 156):
             continue
-        val_usd = float(item.get("primaryValue", 0.0) or 0.0)
-        spec = HS_CORRIDOR_MAP[cmd]
-        parsed.append(
+
+        raw_period = str(item.get("period", "")).strip()
+        if not raw_period:
+            continue
+        period_label = raw_period if raw_period.startswith(("CY", "FY")) else f"CY{raw_period}"
+        grouped.setdefault((cmd8, period_label), {})[partner] = item
+
+    observations: list[TradeObservationSchema] = []
+    for (hs8, period_label), partners in sorted(grouped.items()):
+        world_row = partners.get(0)
+        china_row = partners.get(156)
+        if world_row is None or china_row is None:
+            continue
+
+        world_usd_raw = world_row.get("primaryValue")
+        china_usd_raw = china_row.get("primaryValue")
+        if world_usd_raw is None or china_usd_raw is None:
+            continue
+
+        world_usd = float(world_usd_raw)
+        china_usd = float(china_usd_raw)
+        if world_usd <= 0:
+            continue
+
+        rest_usd = max(0.0, round(world_usd - china_usd, 2))
+        china_share = min(100.0, max(0.0, round((china_usd / world_usd) * 100.0, 1)))
+        spec = HS_CORRIDOR_MAP[hs8]
+
+        # Extract consistent physical net weight (kg); treat missing/zero or -1 unit codes as None
+        def _extract_net_kg(row: dict[str, Any]) -> float | None:
+            wgt = row.get("netWgt")
+            if wgt is None:
+                return None
+            val = float(wgt)
+            return round(val, 2) if val > 0 else None
+
+        china_kg = _extract_net_kg(china_row)
+        world_kg = _extract_net_kg(world_row)
+        rest_kg = (
+            round(max(0.0, world_kg - china_kg), 2)
+            if (world_kg is not None and china_kg is not None)
+            else None
+        )
+
+        # Preserve UN Comtrade classification code (H6 = HS 2022)
+        cls_code = str(world_row.get("classificationCode", "H6"))
+        hs_rev = "HS 2022" if cls_code == "H6" else f"HS ({cls_code})"
+
+        base_name = spec.product_label.split("·", 1)[-1].strip()
+        observations.append(
             TradeObservationSchema(
-                observation_id=f"trd-live-{cmd}-{item.get('period', '2024')}-{partner}",
-                hs_code=cmd,
-                hs_revision="HS 2022",
-                commodity_name=spec.product_label,
-                period=str(item.get("period", "2024")),
-                origin_country="China" if partner == 156 else "World (Total)",
-                is_china=(partner == 156),
-                import_value_usd=val_usd,
+                observation_id=f"trd-live-{hs8}-{period_label.lower()}-chn",
+                hs_code=hs8,
+                hs_revision=hs_rev,
+                commodity_name=base_name,
+                period=period_label,
+                origin_country="China",
+                is_china=True,
+                import_value_usd=round(china_usd, 2),
                 import_value_inr_crore=None,
-                quantity=item.get("netWgt"),
-                quantity_unit="kg" if item.get("netWgt") is not None else "unknown",
-                china_share_pct=None,
+                quantity=china_kg,
+                quantity_unit="kg" if china_kg is not None else "unknown",
+                china_share_pct=china_share,
                 yoy_growth_pct=None,
                 policy_levers=list(spec.policy_levers),
-                source_id=f"src-comtrade-{content_hash[:8]}",
-                publication_date=now.date(),
-                retrieved_at=now,
+                source_id=source_id,
+                publication_date=retrieved_at.date(),
+                retrieved_at=retrieved_at,
                 is_illustrative=False,
             )
         )
-    if not parsed:
-        return [], "No mapped HS codes matched live Comtrade response; using curated snapshot."
-    return parsed, None
+        observations.append(
+            TradeObservationSchema(
+                observation_id=f"trd-live-{hs8}-{period_label.lower()}-row",
+                hs_code=hs8,
+                hs_revision=hs_rev,
+                commodity_name=base_name,
+                period=period_label,
+                origin_country="Rest of World",
+                is_china=False,
+                import_value_usd=rest_usd,
+                import_value_inr_crore=None,
+                quantity=rest_kg,
+                quantity_unit="kg" if rest_kg is not None else "unknown",
+                china_share_pct=china_share,
+                yoy_growth_pct=None,
+                policy_levers=list(spec.policy_levers),
+                source_id=source_id,
+                publication_date=retrieved_at.date(),
+                retrieved_at=retrieved_at,
+                is_illustrative=False,
+            )
+        )
+
+    return observations
+
+
+def fetch_un_comtrade_observations(
+    hs_codes: list[str],
+    subscription_key: str | None = None,
+    period: str = "2024",
+    client: httpx.Client | None = None,
+) -> tuple[list[TradeObservationSchema], list[SourceRecordSchema], str, str | None]:
+    """Fetch live UN Comtrade annual HS imports for India (reporter 699)."""
+    cmd_param = ",".join(code[:6] for code in hs_codes)
+    params = {
+        "reporterCode": INDIA_COMTRADE_REPORTER_CODE,
+        "cmdCode": cmd_param,
+        "partnerCode": "0,156",
+        "partner2Code": "0",
+        "customsCode": "C00",
+        "motCode": "0",
+        "flowCode": "M",
+        "period": period.replace("CY", ""),
+    }
+
+    if subscription_key and subscription_key.strip():
+        url = "https://comtradeapi.un.org/data/v1/get/C/A/HS"
+        headers = {"Ocp-Apim-Subscription-Key": subscription_key.strip()}
+        mode = "un_comtrade_live"
+        source_id = f"src-comtrade-live-cy{params['period']}"
+    else:
+        url = "https://comtradeapi.un.org/public/v1/preview/C/A/HS"
+        headers = {}
+        mode = "un_comtrade_public_preview"
+        source_id = f"src-comtrade-preview-cy{params['period']}"
+
+    payload, err = _request_comtrade_with_retry(
+        url=url,
+        params=params,
+        headers=headers,
+        timeout_seconds=get_settings().ai_request_timeout_seconds,
+        client=client,
+    )
+    if err or payload is None:
+        return [], [], "curated_snapshot", err
+
+    raw_data = payload.get("data", [])
+    if not isinstance(raw_data, list) or not raw_data:
+        return [], [], "curated_snapshot", "UN Comtrade returned 0 records."
+
+    now = datetime.now(UTC)
+    content_hash = hashlib.sha256(
+        json.dumps(raw_data, sort_keys=True, default=str).encode("utf-8")
+    ).hexdigest()
+
+    observations = parse_un_comtrade_payload(raw_data, source_id=source_id, retrieved_at=now)
+    if not observations:
+        return (
+            [],
+            [],
+            "curated_snapshot",
+            "No valid World/China pairs mapped from UN Comtrade response.",
+        )
+
+    source_record = SourceRecordSchema(
+        source_id=source_id,
+        canonical_url=(
+            f"{url}?reporterCode={INDIA_COMTRADE_REPORTER_CODE}"
+            f"&period={params['period']}&flowCode=M"
+        ),
+        title=f"UN Comtrade Official Annual HS Imports — India (CY{params['period']})",
+        publisher="United Nations Statistics Division (UN Comtrade)",
+        source_type="un_comtrade_api",
+        cadence="annual",
+        publication_date=now.date(),
+        retrieved_at=now,
+        content_hash=f"sha256:{content_hash}",
+        license_notes="UN Comtrade API v1 public/developer feed; Calendar Year annual totals.",
+        quality_tier="primary_official",
+        limitations=(
+            "Annual Calendar Year (CY) CIF USD values; INR conversion omitted until "
+            "RBI reference rate is linked. Rest-of-World derived as World minus China."
+        ),
+    )
+    return observations, [source_record], mode, None
 
 
 def run_import_intelligence_agent(
     provider: ModelProvider,
     request: ImportIntelligenceRunRequest | None = None,
+    db: Session | None = None,
 ) -> AgentRunRecordSchema:
-    """Execute Import Intelligence ingestion, validation, and finding emission idempotently."""
+    """Execute Import Intelligence ingestion, validation, persistence, and finding emission."""
     started = datetime.now(UTC)
     t0 = time.perf_counter()
     req = request or ImportIntelligenceRunRequest()
     settings = get_settings()
     warnings: list[str] = []
     source_mode: str = "curated_snapshot"
-
+    used_sources: list[SourceRecordSchema] = list(SNAPSHOT_SOURCES)
     observations: list[TradeObservationSchema] = []
+
     if req.use_live_comtrade:
-        key = settings.un_comtrade_subscription_key
-        if key is None or not key.get_secret_value().strip():
+        key_secret = settings.un_comtrade_subscription_key
+        key_val = key_secret.get_secret_value() if key_secret else None
+        if not key_val:
             warnings.append(
-                "UN_COMTRADE_SUBSCRIPTION_KEY not set; falling back to curated snapshot."
+                "UN_COMTRADE_SUBSCRIPTION_KEY not set; queried unauthenticated "
+                "UN Comtrade public preview API (500-row limit)."
             )
-        else:
-            live_obs, warn = _fetch_un_comtrade_observations(
-                key.get_secret_value(),
-                req.hs_codes or list(HS_CORRIDOR_MAP.keys()),
-            )
-            if warn:
-                warnings.append(warn)
-            if live_obs:
-                observations = live_obs
-                source_mode = "un_comtrade_live"
+        target_period = (
+            req.periods[0].replace("CY", "")
+            if req.periods and req.periods[0].startswith(("20", "CY20"))
+            else "2024"
+        )
+        live_obs, live_sources, live_mode, warn = fetch_un_comtrade_observations(
+            hs_codes=req.hs_codes or list(HS_CORRIDOR_MAP.keys()),
+            subscription_key=key_val,
+            period=target_period,
+        )
+        if warn:
+            warnings.append(warn)
+        if live_obs:
+            observations = live_obs
+            used_sources = live_sources
+            source_mode = live_mode
 
     if not observations:
-        observations = _build_snapshot_observations(
+        observations = build_snapshot_observations(
             periods=req.periods,
             hs_codes=req.hs_codes,
         )
-
-    for obs in observations:
-        key = (obs.hs_code, obs.period, obs.origin_country)
-        _INGESTED_OBSERVATIONS[key] = obs
+        used_sources = list(SNAPSHOT_SOURCES)
 
     run_id = f"run-imp-{uuid4().hex[:8]}"
-    emitted_count = 0
+    emitted_findings: list[EvidenceFindingSchema] = []
+    primary_source = used_sources[0]
+
     for obs in observations:
         if not obs.is_china or obs.china_share_pct is None or obs.china_share_pct < 50.0:
             continue
-        finding_id = f"find-imp-{obs.hs_code}-{obs.period.lower()}"
+        prefix = "find-imp-live" if not obs.is_illustrative else "find-imp"
+        finding_id = f"{prefix}-{obs.hs_code}-{obs.period.lower()}"
         spec = HS_CORRIDOR_MAP[obs.hs_code]
         claim_text = (
             f"China accounted for {obs.china_share_pct:.1f}% of India's {obs.hs_code} "
             f"({spec.product_label}) imports in {obs.period}."
         )
         summary_text = provider.summarise_evidence(claim_text, max_words=40)
+        title_prefix = "" if not obs.is_illustrative else "[DEMO] "
+        finding_title = (
+            f"{title_prefix}{obs.china_share_pct:.0f}% China import share in HS {obs.hs_code}"
+        )
         finding = EvidenceFindingSchema(
             finding_id=finding_id,
             agent_id=AGENT_ID,
             run_id=run_id,
-            title=f"[DEMO] {obs.china_share_pct:.0f}% China import share in HS {obs.hs_code}",
+            title=finding_title,
             summary=summary_text,
             category="import_dependency",
             geography="India",
@@ -465,40 +672,47 @@ def run_import_intelligence_agent(
             period=obs.period,
             event_date=obs.publication_date,
             source_id=obs.source_id,
-            source_url="https://comtradeplus.un.org/TradeFlow",
-            source_title=SNAPSHOT_SOURCES[0].title,
-            publisher=SNAPSHOT_SOURCES[0].publisher,
+            source_url=primary_source.canonical_url,
+            source_title=primary_source.title,
+            publisher=primary_source.publisher,
             publication_date=obs.publication_date,
             retrieved_at=obs.retrieved_at,
             evidence_excerpt_or_location=f"HS {obs.hs_code} ({obs.hs_revision}), {obs.period}",
-            source_quality="Illustrative curated snapshot (awaiting live DGCI&S/Comtrade key)",
-            confidence_score=0.84,
-            confidence_rationale="Derived deterministically from China vs. total HS import split.",
+            source_quality=(
+                "UN Comtrade official API record"
+                if not obs.is_illustrative
+                else "Illustrative curated snapshot"
+            ),
+            confidence_score=0.92 if not obs.is_illustrative else 0.84,
+            confidence_rationale="Derived deterministically from China vs. World HS import totals.",
             limitations=spec.concordance_note,
-            next_validation_step="Verify against live DGCI&S 8-digit monthly release.",
-            status="needs_validation",
-            freshness=compute_freshness_state(obs.retrieved_at, CADENCE, now=started),
+            next_validation_step=(
+                "Cross-check against monthly DGCI&S 8-digit series."
+                if not obs.is_illustrative
+                else "Verify against live UN Comtrade / DGCI&S release."
+            ),
+            status="validated" if not obs.is_illustrative else "needs_validation",
+            freshness=compute_freshness_state(
+                obs.retrieved_at, primary_source.cadence, now=started
+            ),
             is_illustrative=obs.is_illustrative,
         )
-        _EMITTED_FINDINGS[finding_id] = finding
-        emitted_count += 1
+        emitted_findings.append(finding)
 
     finished = datetime.now(UTC)
     duration_ms = max(1, int((time.perf_counter() - t0) * 1000))
     audit_id = f"aud-{uuid4().hex[:8]}"
-    _AGENT_AUDIT_EVENTS.append(
-        AuditEventSchema(
-            event_id=audit_id,
-            entity_type="agent_run",
-            entity_id=run_id,
-            action="import_intelligence_completed",
-            actor=AGENT_ID,
-            detail=(
-                f"Ingested {len(observations)} observations ({source_mode}), "
-                f"emitted {emitted_count} dependency findings."
-            ),
-            created_at=finished,
-        )
+    audit_event = AuditEventSchema(
+        event_id=audit_id,
+        entity_type="agent_run",
+        entity_id=run_id,
+        action="import_intelligence_completed",
+        actor=AGENT_ID,
+        detail=(
+            f"Ingested {len(observations)} observations ({source_mode}), "
+            f"emitted {len(emitted_findings)} dependency findings."
+        ),
+        created_at=finished,
     )
 
     run_record = AgentRunRecordSchema(
@@ -513,28 +727,59 @@ def run_import_intelligence_agent(
         provider_used=provider.health_check().provider,
         source_mode=source_mode,  # type: ignore[arg-type]
         observations_ingested=len(observations),
-        findings_emitted=emitted_count,
+        findings_emitted=len(emitted_findings),
         warnings=warnings,
         audit_event_id=audit_id,
-        is_illustrative=(source_mode != "un_comtrade_live"),
+        is_illustrative=(source_mode == "curated_snapshot"),
     )
-    _AGENT_RUNS.append(run_record)
+
+    if db is not None:
+        persist_import_agent_batch(
+            db=db,
+            sources=used_sources,
+            observations=observations,
+            findings=emitted_findings,
+            run_record=run_record,
+            audit_event=audit_event,
+        )
+    else:
+        for obs in observations:
+            key = (obs.hs_code, obs.period, obs.origin_country, obs.is_illustrative)
+            _INGESTED_OBSERVATIONS[key] = obs
+        for finding in emitted_findings:
+            _EMITTED_FINDINGS[finding.finding_id] = finding
+        _AGENT_RUNS.append(run_record)
+
     return run_record
 
 
-def get_trade_observations() -> list[TradeObservationSchema]:
-    """Return ingested trade observations, seeding baseline snapshot if empty."""
+def get_trade_observations(db: Session | None = None) -> list[TradeObservationSchema]:
+    """Return persisted trade observations from DB, seeding snapshot once if empty."""
+    if db is not None:
+        from app.services.trade_store import seed_baseline_trade_snapshot
+
+        rows = load_trade_observations_from_db(db)
+        if not rows:
+            seed_baseline_trade_snapshot(db, SNAPSHOT_SOURCES, build_snapshot_observations())
+            rows = load_trade_observations_from_db(db)
+        return rows
+
     if not _INGESTED_OBSERVATIONS:
-        for obs in _build_snapshot_observations():
-            _INGESTED_OBSERVATIONS[(obs.hs_code, obs.period, obs.origin_country)] = obs
+        for obs in build_snapshot_observations():
+            key = (obs.hs_code, obs.period, obs.origin_country, obs.is_illustrative)
+            _INGESTED_OBSERVATIONS[key] = obs
     return list(_INGESTED_OBSERVATIONS.values())
 
 
-def get_agent_runs() -> list[AgentRunRecordSchema]:
+def get_agent_runs(db: Session | None = None) -> list[AgentRunRecordSchema]:
     """Return recorded agent runs newest first."""
+    if db is not None:
+        return load_agent_runs_from_db(db, agent_id=AGENT_ID)
     return list(reversed(_AGENT_RUNS))
 
 
-def get_emitted_trade_findings() -> list[EvidenceFindingSchema]:
+def get_emitted_trade_findings(db: Session | None = None) -> list[EvidenceFindingSchema]:
     """Return structured findings emitted by the Import Intelligence agent."""
+    if db is not None:
+        return load_findings_from_db(db, agent_id=AGENT_ID)
     return list(_EMITTED_FINDINGS.values())

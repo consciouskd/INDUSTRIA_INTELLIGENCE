@@ -320,8 +320,10 @@ export interface ImportFlowData {
   available_hs_codes: string[];
   total_india_imports_usd_million: number;
   china_imports_usd_million: number;
+  filtered_flow_usd_million: number;
   china_dependency_pct: number | null;
   is_illustrative: boolean;
+  has_live_data: boolean;
   concordance_notes: string[];
   sankey_nodes: SankeyNode[];
   sankey_links: SankeyLink[];
@@ -339,7 +341,7 @@ export interface AgentRunRecord {
   finished_at: string;
   duration_ms: number;
   provider_used: string;
-  source_mode: "curated_snapshot" | "un_comtrade_live";
+  source_mode: "curated_snapshot" | "un_comtrade_public_preview" | "un_comtrade_live";
   observations_ingested: number;
   findings_emitted: number;
   warnings: string[];

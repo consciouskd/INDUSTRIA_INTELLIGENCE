@@ -38,7 +38,7 @@ export default function ImportFlowExplorerPage() {
   const [runError, setRunError] = useState<string | null>(null);
 
   const loadFlows = useCallback(async () => {
-    setState({ kind: "loading" });
+    setState((prev) => (prev.kind === "ready" ? prev : { kind: "loading" }));
     try {
       const data = await fetchImportFlows({
         period,
@@ -61,13 +61,21 @@ export default function ImportFlowExplorerPage() {
     void loadFlows();
   }, [loadFlows]);
 
-  const handleRunAgent = async () => {
+  const handleRunAgent = async (useLiveComtrade: boolean) => {
     setRunningAgent(true);
     setRunError(null);
     try {
-      const runRecord = await runImportIntelligenceAgent({ use_live_comtrade: false });
+      const runRecord = await runImportIntelligenceAgent(
+        useLiveComtrade
+          ? { use_live_comtrade: true, periods: ["2024"] }
+          : { use_live_comtrade: false }
+      );
       setLastRun(runRecord);
-      await loadFlows();
+      if (useLiveComtrade && !runRecord.is_illustrative) {
+        setPeriod("CY2024");
+      } else {
+        await loadFlows();
+      }
     } catch (error) {
       setRunError(error instanceof Error ? error.message : "Agent run failed.");
     } finally {
@@ -123,16 +131,25 @@ export default function ImportFlowExplorerPage() {
           <div className="flex flex-wrap items-center gap-2">
             <button
               type="button"
-              onClick={() => void handleRunAgent()}
+              onClick={() => void handleRunAgent(false)}
               disabled={runningAgent}
-              className="inline-flex items-center gap-2 rounded-lg bg-stone-900 px-4 py-2 text-sm font-medium text-white hover:bg-stone-800 disabled:opacity-50 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-stone-900"
+              className="inline-flex items-center gap-2 rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-surface)] px-3.5 py-2 text-sm font-medium text-[var(--text-primary)] hover:bg-[var(--bg-subtle)] disabled:opacity-50 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-stone-900"
             >
               {runningAgent ? (
                 <RefreshCw className="h-4 w-4 animate-spin" aria-hidden="true" />
               ) : (
                 <Play className="h-4 w-4" aria-hidden="true" />
               )}
-              {runningAgent ? "Running Import Agent..." : "Run Import Intelligence Agent"}
+              Run Import Intelligence Agent
+            </button>
+            <button
+              type="button"
+              onClick={() => void handleRunAgent(true)}
+              disabled={runningAgent}
+              className="inline-flex items-center gap-2 rounded-lg bg-stone-900 px-4 py-2 text-sm font-medium text-white hover:bg-stone-800 disabled:opacity-50 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-stone-900"
+            >
+              <Globe2 className="h-4 w-4" aria-hidden="true" />
+              Fetch Live UN Comtrade (CY2024)
             </button>
           </div>
         </header>
@@ -173,9 +190,19 @@ export default function ImportFlowExplorerPage() {
               onChange={(e) => setPeriod(e.target.value)}
               className="mt-1 w-full rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-canvas)] px-3 py-1.5 text-sm"
             >
-              <option value="FY26-H1">FY26-H1</option>
-              <option value="FY25">FY25 (Full Year)</option>
-              <option value="all">All Periods Combined</option>
+              {state.kind === "ready" ? (
+                state.data.available_periods.map((p) => (
+                  <option key={p} value={p}>
+                    {p.startsWith("CY") ? `${p} (UN Comtrade Live)` : p}
+                  </option>
+                ))
+              ) : (
+                <>
+                  <option value="FY26-H1">FY26-H1</option>
+                  <option value="FY25">FY25</option>
+                </>
+              )}
+              <option value="all">All Periods Combined (CY + FY)</option>
             </select>
           </label>
 
@@ -247,17 +274,41 @@ export default function ImportFlowExplorerPage() {
 
         {state.kind === "ready" && state.data.observations.length > 0 && (
           <>
+            {state.data.has_live_data && !state.data.is_illustrative ? (
+              <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-emerald-300 bg-emerald-50 px-4 py-2.5 text-xs text-emerald-950">
+                <span className="flex items-center gap-2 font-medium">
+                  <ShieldCheck className="h-4 w-4 text-[var(--semantic-validated)]" aria-hidden="true" />
+                  Live Verified UN Comtrade Data ({state.data.period}) — Official Calendar-Year Statistics
+                </span>
+                <span className="font-mono">is_illustrative: false</span>
+              </div>
+            ) : (
+              <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-amber-300 bg-amber-50 px-4 py-2.5 text-xs text-amber-950">
+                <span className="flex items-center gap-2 font-medium">
+                  <AlertTriangle className="h-4 w-4 text-[var(--semantic-import-exposure)]" aria-hidden="true" />
+                  {state.data.has_live_data
+                    ? "Mixed Live UN Comtrade (CY) + Illustrative Snapshot (FY) — filter by single period for apples-to-apples totals."
+                    : "Illustrative Phase 2 Snapshot — click 'Fetch Live UN Comtrade (CY2024)' above to ingest real official UN data."}
+                </span>
+              </div>
+            )}
+
             <section
               aria-label="Filtered trade summary"
               className="grid grid-cols-1 gap-4 sm:grid-cols-3"
             >
               <div className="rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-surface)] p-4">
                 <p className="text-xs font-medium text-[var(--text-muted)]">
-                  Filtered India Imports ({state.data.period})
+                  Scope Total Imports ({state.data.period})
                 </p>
                 <p className="mt-1 text-2xl font-semibold text-[var(--text-primary)]">
                   ${state.data.total_india_imports_usd_million.toLocaleString("en-US")}M
                 </p>
+                {originFilter !== "all" && (
+                  <p className="mt-0.5 text-[11px] text-[var(--text-muted)]">
+                    Filtered flow: ${state.data.filtered_flow_usd_million.toLocaleString("en-US")}M
+                  </p>
+                )}
               </div>
               <div className="rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-surface)] p-4">
                 <p className="text-xs font-medium text-[var(--text-muted)]">China-Origin Value</p>
@@ -267,10 +318,10 @@ export default function ImportFlowExplorerPage() {
               </div>
               <div className="rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-surface)] p-4">
                 <p className="flex items-center text-xs font-medium text-[var(--text-muted)]">
-                  China Share (Filtered)
+                  China Share of Scope Total
                   <InfoTooltip
                     label="China Concentration Share"
-                    explanation="Calculated strictly as China USD imports divided by total filtered USD imports. Physical tonnage/units are shown separately where available."
+                    explanation="Calculated strictly as China USD imports divided by total India USD imports for the active period and HS scope—even when viewing a single origin filter. Physical weights/units are tracked separately."
                   />
                 </p>
                 <p className="mt-1 text-2xl font-semibold text-[var(--text-primary)]">

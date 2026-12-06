@@ -44,6 +44,38 @@ export function ImportSankeyChart({
     const chart = echarts.init(container);
     chartRef.current = chart;
 
+    const handleChartClick = (params: unknown) => {
+      const p = params as { dataType?: string; name?: string; data?: SankeyLink };
+      if (p.dataType === "edge" && p.data) {
+        onSelectLinkRef.current(p.data);
+      } else if (p.dataType === "node" && p.name) {
+        onSelectNodeRef.current(p.name);
+      }
+    };
+    chart.on("click", handleChartClick);
+
+    const observer = new ResizeObserver(() => {
+      if (!chart.isDisposed()) {
+        chart.resize();
+      }
+    });
+    observer.observe(container);
+
+    return () => {
+      observer.disconnect();
+      if (!chart.isDisposed()) {
+        chart.off("click", handleChartClick);
+        chart.clear();
+        chart.dispose();
+      }
+      chartRef.current = null;
+    };
+  }, []);
+
+  useEffect(() => {
+    const chart = chartRef.current;
+    if (!chart || chart.isDisposed()) return;
+
     const reducedMotion =
       typeof window !== "undefined" &&
       window.matchMedia("(prefers-reduced-motion: reduce)").matches;
@@ -82,10 +114,14 @@ export function ImportSankeyChart({
       series: [
         {
           type: "sankey",
+          left: 12,
+          right: 175,
+          top: 16,
+          bottom: 16,
           emphasis: { focus: "adjacency" },
           nodeAlign: "left",
           nodeWidth: 16,
-          nodeGap: 16,
+          nodeGap: 18,
           layoutIterations: 32,
           lineStyle: {
             color: "gradient",
@@ -96,6 +132,11 @@ export function ImportSankeyChart({
             color: "#17191c",
             fontSize: 11,
             fontWeight: 500,
+            width: 140,
+            overflow: "truncate",
+          },
+          labelLayout: {
+            hideOverlap: true,
           },
           data: nodes.map((node) => ({
             name: node.name,
@@ -106,31 +147,11 @@ export function ImportSankeyChart({
       ],
     };
 
-    chart.setOption(option);
-
-    chart.on("click", (params: unknown) => {
-      const p = params as { dataType?: string; name?: string; data?: SankeyLink };
-      if (p.dataType === "edge" && p.data) {
-        onSelectLinkRef.current(p.data);
-      } else if (p.dataType === "node" && p.name) {
-        onSelectNodeRef.current(p.name);
-      }
-    });
-
-    const observer = new ResizeObserver(() => {
-      chart.resize();
-    });
-    observer.observe(container);
-
-    return () => {
-      observer.disconnect();
-      chart.dispose();
-      chartRef.current = null;
-    };
+    chart.setOption(option, { notMerge: true });
   }, [nodes, links]);
 
   const handleExportPng = () => {
-    if (!chartRef.current) return;
+    if (!chartRef.current || chartRef.current.isDisposed()) return;
     const dataUrl = chartRef.current.getDataURL({
       type: "png",
       pixelRatio: 2,

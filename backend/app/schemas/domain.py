@@ -417,8 +417,10 @@ class ImportFlowResponse(BaseModel):
     available_hs_codes: list[str] = Field(default_factory=list)
     total_india_imports_usd_million: float
     china_imports_usd_million: float
+    filtered_flow_usd_million: float = 0.0
     china_dependency_pct: float | None = Field(default=None, ge=0.0, le=100.0)
     is_illustrative: bool = True
+    has_live_data: bool = False
     concordance_notes: list[str] = Field(default_factory=list)
     sankey_nodes: list[SankeyNodeSchema] = Field(default_factory=list)
     sankey_links: list[SankeyLinkSchema] = Field(default_factory=list)
@@ -446,7 +448,7 @@ class AgentRunRecordSchema(BaseModel):
     finished_at: datetime
     duration_ms: int
     provider_used: str
-    source_mode: Literal["curated_snapshot", "un_comtrade_live"]
+    source_mode: Literal["curated_snapshot", "un_comtrade_public_preview", "un_comtrade_live"]
     observations_ingested: int
     findings_emitted: int
     warnings: list[str] = Field(default_factory=list)

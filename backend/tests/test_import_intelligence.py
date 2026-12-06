@@ -5,10 +5,8 @@ from collections.abc import Generator
 import pytest
 from fastapi.testclient import TestClient
 
-from app.agents.import_intelligence import (
-    get_trade_observations,
-    reset_import_agent_state,
-)
+from app.agents import import_intelligence
+from app.agents.import_intelligence import reset_import_agent_state
 from app.main import app
 from app.services.import_flows import build_import_flows
 
@@ -29,6 +27,7 @@ def test_import_flows_sankey_dag_and_china_share() -> None:
 
     assert payload["period"] == "FY26-H1"
     assert payload["is_illustrative"] is True
+    assert payload["has_live_data"] is False
     assert payload["total_india_imports_usd_million"] > payload["china_imports_usd_million"] > 0
     assert 50.0 < payload["china_dependency_pct"] < 100.0
     assert len(payload["sankey_nodes"]) >= 10
@@ -57,7 +56,7 @@ def test_import_flows_filters_by_hs_code_and_concordance() -> None:
     assert any("8541.40" in note for note in payload["concordance_notes"])
 
 
-def test_import_intelligence_agent_run_is_idempotent_and_logged() -> None:
+def test_import_intelligence_agent_run_is_idempotent_and_persisted() -> None:
     run1 = client.post("/api/v1/agents/import-intelligence/run", json={"use_live_comtrade": False})
     assert run1.status_code == 201
     r1 = run1.json()
@@ -66,12 +65,13 @@ def test_import_intelligence_agent_run_is_idempotent_and_logged() -> None:
     assert r1["observations_ingested"] == 14
     assert r1["findings_emitted"] >= 5
 
-    count_after_first = len(get_trade_observations())
+    obs_after_first = len(client.get("/api/v1/trade/flows?period=all").json()["observations"])
+    assert obs_after_first == 14
 
-    # Second run must not duplicate observations
+    # Second run must not duplicate persisted observations
     run2 = client.post("/api/v1/agents/import-intelligence/run", json={"use_live_comtrade": False})
     assert run2.status_code == 201
-    assert len(get_trade_observations()) == count_after_first
+    assert len(client.get("/api/v1/trade/flows?period=all").json()["observations"]) == 14
 
     runs = client.get("/api/v1/agents/runs").json()
     assert len(runs) == 2
@@ -80,12 +80,20 @@ def test_import_intelligence_agent_run_is_idempotent_and_logged() -> None:
     assert any(f["finding_id"].startswith("find-imp-") for f in findings)
 
 
-def test_live_comtrade_without_key_falls_back_with_warning() -> None:
+def test_live_comtrade_network_failure_falls_back_with_warning(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    def _mock_fail(*args: object, **kwargs: object) -> tuple[None, str]:
+        return None, "UN Comtrade request failed (TimeoutException)."
+
+    monkeypatch.setattr(import_intelligence, "_request_comtrade_with_retry", _mock_fail)
+
     res = client.post("/api/v1/agents/import-intelligence/run", json={"use_live_comtrade": True})
     assert res.status_code == 201
     payload = res.json()
     assert payload["source_mode"] == "curated_snapshot"
     assert any("UN_COMTRADE_SUBSCRIPTION_KEY" in w for w in payload["warnings"])
+    assert any("TimeoutException" in w for w in payload["warnings"])
 
 
 def test_min_china_share_high_threshold_returns_empty_cleanly() -> None:

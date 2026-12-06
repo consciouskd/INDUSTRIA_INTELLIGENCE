@@ -1,6 +1,7 @@
 """Export canonical ORM models for Alembic metadata discovery."""
 
 from app.models.entities import (
+    AgentRunRecordORM,
     AuditEventORM,
     CanonicalEntityORM,
     EntityAliasORM,
@@ -14,6 +15,7 @@ from app.models.entities import (
 )
 
 __all__ = [
+    "AgentRunRecordORM",
     "AuditEventORM",
     "CanonicalEntityORM",
     "EntityAliasORM",

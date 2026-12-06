@@ -3,7 +3,18 @@
 from datetime import UTC, date, datetime
 from typing import Any
 
-from sqlalchemy import JSON, Boolean, Date, DateTime, Float, ForeignKey, Integer, String, Text
+from sqlalchemy import (
+    JSON,
+    Boolean,
+    Date,
+    DateTime,
+    Float,
+    ForeignKey,
+    Integer,
+    String,
+    Text,
+    UniqueConstraint,
+)
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.db.session import Base
@@ -97,6 +108,15 @@ class TradeObservationORM(Base):
     """HS-coded Indian import observation distinguishing China from total imports."""
 
     __tablename__ = "trade_observations"
+    __table_args__ = (
+        UniqueConstraint(
+            "hs_code",
+            "period",
+            "origin_country",
+            "is_illustrative",
+            name="uq_trade_obs_natural_key",
+        ),
+    )
 
     observation_id: Mapped[str] = mapped_column(String(120), primary_key=True)
     opportunity_id: Mapped[str | None] = mapped_column(
@@ -118,6 +138,8 @@ class TradeObservationORM(Base):
     source_id: Mapped[str] = mapped_column(
         String(120), ForeignKey("source_records.source_id", ondelete="RESTRICT"), index=True
     )
+    publication_date: Mapped[date | None] = mapped_column(Date, nullable=True)
+    retrieved_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     is_illustrative: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
 
 
@@ -219,3 +241,25 @@ class AuditEventORM(Base):
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, default=utc_now
     )
+
+
+class AgentRunRecordORM(Base):
+    """Persistent execution trail for runtime research agents."""
+
+    __tablename__ = "agent_runs"
+
+    run_id: Mapped[str] = mapped_column(String(120), primary_key=True)
+    agent_id: Mapped[str] = mapped_column(String(64), nullable=False, index=True)
+    agent_name: Mapped[str] = mapped_column(String(120), nullable=False)
+    charter_summary: Mapped[str] = mapped_column(Text, nullable=False)
+    status: Mapped[str] = mapped_column(String(32), nullable=False)
+    started_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    finished_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    duration_ms: Mapped[int] = mapped_column(Integer, nullable=False)
+    provider_used: Mapped[str] = mapped_column(String(64), nullable=False)
+    source_mode: Mapped[str] = mapped_column(String(64), nullable=False)
+    observations_ingested: Mapped[int] = mapped_column(Integer, nullable=False)
+    findings_emitted: Mapped[int] = mapped_column(Integer, nullable=False)
+    warnings_json: Mapped[list[str]] = mapped_column(JSON, nullable=False, default=list)
+    audit_event_id: Mapped[str] = mapped_column(String(120), nullable=False)
+    is_illustrative: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)

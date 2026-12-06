@@ -171,7 +171,9 @@ def test_postgres_agent2_restart_persistence() -> None:
             assert r1.run_id != r2.run_id
             route_count = db1.query(ProcessRouteORM).filter_by(agent_id=AGENT_ID).count()
             link_count = (
-                db1.query(MaterialMarketLinkORM).filter_by(corridor_id=CORRIDOR_LI_ION_LFP).count()
+                db1.query(MaterialMarketLinkORM)
+                .filter_by(corridor_id=CORRIDOR_LI_ION_LFP, agent_id=AGENT_ID)
+                .count()
             )
             assert route_count == 3
             assert link_count == 6

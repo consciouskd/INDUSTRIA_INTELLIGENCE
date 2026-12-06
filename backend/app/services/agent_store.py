@@ -9,8 +9,10 @@ from app.models.entities import (
     AuditEventORM,
     CanonicalEntityORM,
     EntityAliasORM,
+    FinancialScenarioORM,
     MaterialMarketLinkORM,
     OpportunityORM,
+    OpportunityScoreORM,
     ProcessRouteORM,
     SourceRecordORM,
 )
@@ -21,6 +23,7 @@ from app.schemas.domain import (
     CanonicalEntitySchema,
     EvidenceFindingSchema,
     MaterialMarketLinkSchema,
+    OpportunityDetailSchema,
     ProcessRouteSchema,
     ProcessStageSchema,
     SourceRecordSchema,
@@ -179,6 +182,94 @@ def _upsert_material_link(db: Session, link: MaterialMarketLinkSchema) -> None:
         existing.last_verified_at = link.last_verified_at
 
 
+def _upsert_opportunity_bundle(db: Session, opp: OpportunityDetailSchema) -> None:
+    now = datetime.now(UTC)
+    existing = db.get(OpportunityORM, opp.opportunity_id)
+    if existing is None:
+        db.add(
+            OpportunityORM(
+                opportunity_id=opp.opportunity_id,
+                title=opp.title,
+                sector=opp.sector,
+                corridor=opp.corridor,
+                problem_statement=opp.problem_statement,
+                summary=opp.summary,
+                primary_hs_codes_json=list(opp.primary_hs_codes),
+                trl_scale=opp.trl_scale,
+                needs_human_review=opp.needs_human_review,
+                unknowns_json=list(opp.unknowns),
+                validation_checklist_json=list(opp.validation_checklist),
+                is_illustrative=opp.is_illustrative,
+                owner_id="default_workspace",
+                created_at=now,
+                updated_at=now,
+            )
+        )
+    else:
+        existing.title = opp.title
+        existing.sector = opp.sector
+        existing.corridor = opp.corridor
+        existing.problem_statement = opp.problem_statement
+        existing.summary = opp.summary
+        existing.primary_hs_codes_json = list(opp.primary_hs_codes)
+        existing.trl_scale = opp.trl_scale
+        existing.needs_human_review = opp.needs_human_review
+        existing.unknowns_json = list(opp.unknowns)
+        existing.validation_checklist_json = list(opp.validation_checklist)
+        existing.is_illustrative = opp.is_illustrative
+        existing.updated_at = now
+
+    db.flush()
+
+    score_id = f"score-{opp.opportunity_id}"
+    dims_payload = [d.model_dump(mode="json") for d in opp.score.dimensions]
+    existing_score = db.get(OpportunityScoreORM, score_id)
+    if existing_score is None:
+        db.add(
+            OpportunityScoreORM(
+                score_id=score_id,
+                opportunity_id=opp.opportunity_id,
+                score_model_version=opp.score.score_model_version,
+                calculated_at=opp.score.calculated_at,
+                status=opp.score.status,
+                attractiveness_score=opp.score.attractiveness_score,
+                confidence_score=opp.score.confidence_score,
+                missing_core_dimensions=opp.score.missing_core_dimensions,
+                missing_total_dimensions=opp.score.missing_total_dimensions,
+                blocking_risk_flags_json=list(opp.score.blocking_risk_flags),
+                dimensions_json=dims_payload,
+            )
+        )
+    else:
+        existing_score.score_model_version = opp.score.score_model_version
+        existing_score.calculated_at = opp.score.calculated_at
+        existing_score.status = opp.score.status
+        existing_score.attractiveness_score = opp.score.attractiveness_score
+        existing_score.confidence_score = opp.score.confidence_score
+        existing_score.missing_core_dimensions = opp.score.missing_core_dimensions
+        existing_score.missing_total_dimensions = opp.score.missing_total_dimensions
+        existing_score.blocking_risk_flags_json = list(opp.score.blocking_risk_flags)
+        existing_score.dimensions_json = dims_payload
+
+    for fin in opp.financial_scenarios:
+        existing_fin = db.get(FinancialScenarioORM, fin.scenario_id)
+        if existing_fin is None:
+            db.add(
+                FinancialScenarioORM(
+                    scenario_id=fin.scenario_id,
+                    opportunity_id=opp.opportunity_id,
+                    scenario_name=fin.scenario_name,
+                    currency_basis=fin.currency_basis,
+                    horizon_years=fin.horizon_years,
+                    sourced_benchmarks_json=fin.sourced_benchmarks.model_dump(mode="json"),
+                    user_inputs_json=fin.user_inputs.model_dump(mode="json"),
+                    deterministic_outputs_json=fin.deterministic_outputs.model_dump(mode="json"),
+                    required_measurements_json=list(fin.required_measurements),
+                    is_illustrative=fin.is_illustrative,
+                )
+            )
+
+
 def persist_graph_agent_batch(
     db: Session,
     sources: list[SourceRecordSchema],
@@ -189,6 +280,7 @@ def persist_graph_agent_batch(
     run_record: AgentRunRecordSchema,
     audit_event: AuditEventSchema,
     finding_opportunity_map: dict[str, str] | None = None,
+    opportunities: list[OpportunityDetailSchema] | None = None,
 ) -> None:
     """Persist sources, entities, routes, links, findings, run & audit atomically."""
     opp_map = finding_opportunity_map or {}
@@ -200,6 +292,11 @@ def persist_graph_agent_batch(
         for ent in entities:
             _upsert_canonical_entity(db, ent)
         db.flush()
+
+        if opportunities:
+            for opp in opportunities:
+                _upsert_opportunity_bundle(db, opp)
+            db.flush()
 
         for route in routes:
             _upsert_process_route(db, route)

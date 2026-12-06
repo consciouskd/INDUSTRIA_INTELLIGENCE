@@ -15,6 +15,11 @@ from app.agents.import_intelligence import (
     get_emitted_trade_findings,
     run_import_intelligence_agent,
 )
+from app.agents.manufacturing_opportunity import (
+    evaluate_manufacturing_corridor,
+    run_manufacturing_opportunity_agent,
+)
+from app.agents.orchestrator import run_shared_intelligence_pipeline
 from app.core.config import get_settings
 from app.db.session import get_db
 from app.fixtures.anchor_data import (
@@ -32,6 +37,9 @@ from app.schemas.domain import (
     EvidenceFindingSchema,
     ImportFlowResponse,
     ImportIntelligenceRunRequest,
+    ManufacturingEvaluationResponse,
+    ManufacturingRunRequest,
+    MaterialToMarketChainResponse,
     OpportunityDetailSchema,
     OpportunitySummarySchema,
     PinCreateRequest,
@@ -45,6 +53,8 @@ from app.schemas.domain import (
     ResearchNoteCreate,
     ResearchNoteSchema,
     ReviewQueueItemSchema,
+    SharedPipelineRunRequest,
+    SharedPipelineRunResponse,
     SourceRecordSchema,
 )
 from app.schemas.health import SystemStatusResponse
@@ -66,6 +76,7 @@ from app.services.research_store import (
     save_research_history_in_db,
     unpin_finding_in_db,
 )
+from app.services.shared_engine import build_material_to_market_chain
 from app.services.trade_store import (
     load_agent_runs_from_db,
     load_findings_from_db,
@@ -509,6 +520,61 @@ def get_recycling_routes(
 ) -> RecyclingRouteComparisonResponse:
     """Return competing recycling process routes with TRL, boundary warnings & material links."""
     return get_recycling_comparison_view(db=db, vertical=vertical, material=material)
+
+
+@router.post(
+    "/api/v1/agents/manufacturing-opportunity/run",
+    response_model=AgentRunRecordSchema,
+    status_code=201,
+    tags=["agents", "manufacturing"],
+)
+def trigger_manufacturing_opportunity_run(
+    db: DbSession,
+    payload: ManufacturingRunRequest | None = None,
+) -> AgentRunRecordSchema:
+    """Execute Agent 3 connected to Agent 1 imports and Agent 2 recovered outputs."""
+    settings = get_settings()
+    provider = get_model_provider(settings.ai_provider)
+    return run_manufacturing_opportunity_agent(provider=provider, request=payload, db=db)
+
+
+@router.get(
+    "/api/v1/manufacturing/opportunities",
+    response_model=ManufacturingEvaluationResponse,
+    tags=["manufacturing"],
+)
+def get_manufacturing_opportunities(db: DbSession) -> ManufacturingEvaluationResponse:
+    """Return prioritised battery manufacturing candidates with grade & supply caveats."""
+    return evaluate_manufacturing_corridor(db=db)
+
+
+@router.post(
+    "/api/v1/intelligence/pipeline/run",
+    response_model=SharedPipelineRunResponse,
+    status_code=201,
+    tags=["intelligence"],
+)
+def trigger_shared_intelligence_pipeline(
+    db: DbSession,
+    payload: SharedPipelineRunRequest | None = None,
+) -> SharedPipelineRunResponse:
+    """Run Agent 1 -> Agent 2 -> Agent 3 -> Shared Engine pipeline across battery corridor."""
+    settings = get_settings()
+    provider = get_model_provider(settings.ai_provider)
+    return run_shared_intelligence_pipeline(db=db, provider=provider, request=payload)
+
+
+@router.get(
+    "/api/v1/intelligence/material-chain",
+    response_model=MaterialToMarketChainResponse,
+    tags=["intelligence"],
+)
+def get_material_to_market_chain(
+    db: DbSession,
+    corridor_id: str = Query(default="corridor-li-ion-lfp", description="Corridor identifier"),
+) -> MaterialToMarketChainResponse:
+    """Return end-to-end Material-to-Market lineage across Agents 1, 2, and 3."""
+    return build_material_to_market_chain(db=db, corridor_id=corridor_id)
 
 
 @router.get(

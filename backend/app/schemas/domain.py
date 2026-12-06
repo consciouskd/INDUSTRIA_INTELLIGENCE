@@ -585,3 +585,155 @@ class AgentRunRecordSchema(BaseModel):
     warnings: list[str] = Field(default_factory=list)
     audit_event_id: str
     is_illustrative: bool = True
+
+
+class ManufacturingRunRequest(BaseModel):
+    """Execution parameters for Agent 3 (Manufacturing Opportunity Intelligence)."""
+
+    corridors: list[Literal["li_ion_cathode_battery", "solar_pv", "ewaste_pcb"]] | None = None
+    refresh_upstream: bool = False
+
+
+class ImportExposureSnapshotSchema(BaseModel):
+    """Summary of Agent 1 HS import dependency linked into Agent 3 analysis."""
+
+    hs_code: str
+    commodity_name: str
+    period: str
+    total_import_usd_million: float
+    china_import_usd_million: float
+    china_share_pct: float | None = None
+    source_id: str
+    is_illustrative: bool = True
+
+
+class CircularFeedstockInputSchema(BaseModel):
+    """Actual Agent 2 recovered-material stream with explicit grade & qualification limits."""
+
+    route_id: str
+    route_name: str
+    material_name: str
+    trl_scale: ScaleTier
+    trl_level: int | None = None
+    recovery_yield_pct: float | None = None
+    purity_pct: float | None = None
+    meets_battery_grade_directly: bool = False
+    purity_gap_notes: str
+    supply_availability_notes: str
+    source_id: str
+    is_illustrative: bool = True
+
+
+class ManufacturingCandidateBriefSchema(BaseModel):
+    """Priority manufacturing opportunity connecting Agent 1 imports & Agent 2 outputs."""
+
+    opportunity_id: str
+    priority_rank: int = Field(ge=1, le=10)
+    product_name: str
+    hs_codes: list[str] = Field(default_factory=list)
+    import_dependencies: list[ImportExposureSnapshotSchema] = Field(default_factory=list)
+    circular_feedstock_inputs: list[CircularFeedstockInputSchema] = Field(default_factory=list)
+    domestic_demand_signal: str
+    indian_incumbents: list[str] = Field(default_factory=list)
+    chinese_competitive_advantages: list[str] = Field(default_factory=list)
+    machinery_and_process_barriers: list[str] = Field(default_factory=list)
+    specification_and_qualification_gaps: list[str] = Field(default_factory=list)
+    policy_levers: list[str] = Field(default_factory=list)
+    export_potential_note: str
+    capex_inr_crore: float | None = None
+    opex_status: Literal["unknown", "sourced"] = "unknown"
+    gross_margin_pct: float | None = None
+    operating_margin_pct: float | None = None
+    required_measurements: list[str] = Field(default_factory=list)
+    score: OpportunityScoreSchema
+    last_verified_at: datetime
+    is_illustrative: bool = True
+
+
+class ManufacturingEvaluationResponse(BaseModel):
+    """Consolidated Agent 3 manufacturing landscape for battery & cathode substitution."""
+
+    corridor_id: str
+    candidates: list[ManufacturingCandidateBriefSchema] = Field(default_factory=list)
+    routes: list[ProcessRouteSchema] = Field(default_factory=list)
+    material_links: list[MaterialMarketLinkSchema] = Field(default_factory=list)
+    findings: list[EvidenceFindingSchema] = Field(default_factory=list)
+    sources: list[SourceRecordSchema] = Field(default_factory=list)
+
+
+class SharedPipelineRunRequest(BaseModel):
+    """Trigger coordinated Agent 1 -> Agent 2 -> Agent 3 -> Shared Engine pipeline."""
+
+    use_live_comtrade: bool = False
+    use_live_literature: bool = False
+    periods: list[str] | None = None
+
+
+class SharedPipelineRunResponse(BaseModel):
+    """Execution summary across Import, Recycling, and Manufacturing intelligence."""
+
+    pipeline_run_id: str
+    corridor_id: str
+    executed_at: datetime
+    agent_runs: list[AgentRunRecordSchema] = Field(default_factory=list)
+    import_observations_count: int
+    recycling_routes_count: int
+    manufacturing_candidates_count: int
+    material_links_count: int
+    has_live_trade_data: bool = False
+    warnings: list[str] = Field(default_factory=list)
+
+
+class MaterialToMarketNodeSchema(BaseModel):
+    """Traceable node inside the unified Agent 1 -> Agent 2 -> Agent 3 graph."""
+
+    entity_id: str
+    label: str
+    node_role: Literal[
+        "import_flow",
+        "domestic_demand",
+        "recycling_feedstock",
+        "recovery_route",
+        "recovered_material",
+        "manufacturing_product",
+        "policy_lever",
+        "end_market",
+    ]
+    agent_id: str
+    hs_code: str | None = None
+    trl_scale: ScaleTier | None = None
+    source_ids: list[str] = Field(default_factory=list)
+    finding_ids: list[str] = Field(default_factory=list)
+    key_metrics: dict[str, Any] = Field(default_factory=dict)
+    unknown_metrics: list[str] = Field(default_factory=list)
+    last_verified_at: datetime | None = None
+    is_illustrative: bool = True
+
+
+class HydratedMaterialLinkSchema(MaterialMarketLinkSchema):
+    """Material-to-Market edge enriched with readable labels & source provenance."""
+
+    from_label: str
+    to_label: str
+    source_title: str
+    source_url: str
+    publication_date: date | None = None
+    freshness: FreshnessState = "fresh"
+
+
+class MaterialToMarketChainResponse(BaseModel):
+    """Complete traceable Chinese imports -> recycling -> Indian manufacturing -> market graph."""
+
+    corridor_id: str
+    corridor_title: str
+    generated_at: datetime
+    has_live_trade_data: bool = False
+    nodes: list[MaterialToMarketNodeSchema] = Field(default_factory=list)
+    links: list[HydratedMaterialLinkSchema] = Field(default_factory=list)
+    trade_observations: list[TradeObservationSchema] = Field(default_factory=list)
+    recycling_routes: list[ProcessRouteSchema] = Field(default_factory=list)
+    manufacturing_routes: list[ProcessRouteSchema] = Field(default_factory=list)
+    manufacturing_candidates: list[ManufacturingCandidateBriefSchema] = Field(default_factory=list)
+    findings: list[EvidenceFindingSchema] = Field(default_factory=list)
+    sources: list[SourceRecordSchema] = Field(default_factory=list)
+    boundary_warnings: list[str] = Field(default_factory=list)

@@ -4,6 +4,8 @@ import type {
   CompareSelection,
   EvidenceFinding,
   ImportFlowData,
+  ManufacturingEvaluationResponse,
+  MaterialToMarketChainResponse,
   OpportunityDetail,
   OpportunitySummary,
   PinnedEvidence,
@@ -12,6 +14,7 @@ import type {
   ResearchAskResponse,
   ResearchHistoryItem,
   ResearchNote,
+  SharedPipelineRunResponse,
   SourceRecord,
 } from "@/types/domain";
 import type { SystemStatusResponse } from "@/types/system";
@@ -205,4 +208,37 @@ export function fetchRecyclingRoutes(params?: {
   if (params?.material) qs.set("material", params.material);
   const suffix = qs.toString() ? `?${qs.toString()}` : "";
   return apiGet<RecyclingRouteComparisonResponse>(`/api/v1/recycling/routes${suffix}`);
+}
+
+export function runManufacturingOpportunityAgent(payload?: {
+  corridors?: Array<"li_ion_cathode_battery" | "solar_pv" | "ewaste_pcb">;
+  refresh_upstream?: boolean;
+}): Promise<AgentRunRecord> {
+  return apiPost<typeof payload, AgentRunRecord>(
+    "/api/v1/agents/manufacturing-opportunity/run",
+    payload ?? {}
+  );
+}
+
+export function fetchManufacturingOpportunities(): Promise<ManufacturingEvaluationResponse> {
+  return apiGet<ManufacturingEvaluationResponse>("/api/v1/manufacturing/opportunities");
+}
+
+export function runSharedIntelligencePipeline(payload?: {
+  use_live_comtrade?: boolean;
+  use_live_literature?: boolean;
+  periods?: string[];
+}): Promise<SharedPipelineRunResponse> {
+  return apiPost<typeof payload, SharedPipelineRunResponse>(
+    "/api/v1/intelligence/pipeline/run",
+    payload ?? {}
+  );
+}
+
+export function fetchMaterialToMarketChain(
+  corridorId = "corridor-li-ion-lfp"
+): Promise<MaterialToMarketChainResponse> {
+  return apiGet<MaterialToMarketChainResponse>(
+    `/api/v1/intelligence/material-chain?corridor_id=${encodeURIComponent(corridorId)}`
+  );
 }

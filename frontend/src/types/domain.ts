@@ -454,3 +454,123 @@ export interface AgentRunRecord {
   audit_event_id: string;
   is_illustrative: boolean;
 }
+
+export interface ImportExposureSnapshot {
+  hs_code: string;
+  commodity_name: string;
+  period: string;
+  total_import_usd_million: number;
+  china_import_usd_million: number;
+  china_share_pct: number | null;
+  source_id: string;
+  is_illustrative: boolean;
+}
+
+export interface CircularFeedstockInput {
+  route_id: string;
+  route_name: string;
+  material_name: string;
+  trl_scale: ScaleTier;
+  trl_level: number | null;
+  recovery_yield_pct: number | null;
+  purity_pct: number | null;
+  meets_battery_grade_directly: boolean;
+  purity_gap_notes: string;
+  supply_availability_notes: string;
+  source_id: string;
+  is_illustrative: boolean;
+}
+
+export interface ManufacturingCandidateBrief {
+  opportunity_id: string;
+  priority_rank: number;
+  product_name: string;
+  hs_codes: string[];
+  import_dependencies: ImportExposureSnapshot[];
+  circular_feedstock_inputs: CircularFeedstockInput[];
+  domestic_demand_signal: string;
+  indian_incumbents: string[];
+  chinese_competitive_advantages: string[];
+  machinery_and_process_barriers: string[];
+  specification_and_qualification_gaps: string[];
+  policy_levers: string[];
+  export_potential_note: string;
+  capex_inr_crore: number | null;
+  opex_status: "unknown" | "sourced";
+  gross_margin_pct: number | null;
+  operating_margin_pct: number | null;
+  required_measurements: string[];
+  score: OpportunityScore;
+  last_verified_at: string;
+  is_illustrative: boolean;
+}
+
+export interface ManufacturingEvaluationResponse {
+  corridor_id: string;
+  candidates: ManufacturingCandidateBrief[];
+  routes: ProcessRoute[];
+  material_links: MaterialMarketLink[];
+  findings: EvidenceFinding[];
+  sources: SourceRecord[];
+}
+
+export interface SharedPipelineRunResponse {
+  pipeline_run_id: string;
+  corridor_id: string;
+  executed_at: string;
+  agent_runs: AgentRunRecord[];
+  import_observations_count: number;
+  recycling_routes_count: number;
+  manufacturing_candidates_count: number;
+  material_links_count: number;
+  has_live_trade_data: boolean;
+  warnings: string[];
+}
+
+export interface MaterialToMarketNode {
+  entity_id: string;
+  label: string;
+  node_role:
+    | "import_flow"
+    | "domestic_demand"
+    | "recycling_feedstock"
+    | "recovery_route"
+    | "recovered_material"
+    | "manufacturing_product"
+    | "policy_lever"
+    | "end_market";
+  agent_id: string;
+  hs_code: string | null;
+  trl_scale: ScaleTier | null;
+  source_ids: string[];
+  finding_ids: string[];
+  key_metrics: Record<string, unknown>;
+  unknown_metrics: string[];
+  last_verified_at: string | null;
+  is_illustrative: boolean;
+}
+
+export interface HydratedMaterialLink extends MaterialMarketLink {
+  from_label: string;
+  to_label: string;
+  source_title: string;
+  source_url: string;
+  publication_date: string | null;
+  freshness: FreshnessState;
+}
+
+export interface MaterialToMarketChainResponse {
+  corridor_id: string;
+  corridor_title: string;
+  generated_at: string;
+  has_live_trade_data: boolean;
+  nodes: MaterialToMarketNode[];
+  links: HydratedMaterialLink[];
+  trade_observations: TradeObservation[];
+  recycling_routes: ProcessRoute[];
+  manufacturing_routes: ProcessRoute[];
+  manufacturing_candidates: ManufacturingCandidateBrief[];
+  findings: EvidenceFinding[];
+  sources: SourceRecord[];
+  boundary_warnings: string[];
+}

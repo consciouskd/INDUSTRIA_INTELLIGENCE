@@ -737,3 +737,98 @@ class MaterialToMarketChainResponse(BaseModel):
     findings: list[EvidenceFindingSchema] = Field(default_factory=list)
     sources: list[SourceRecordSchema] = Field(default_factory=list)
     boundary_warnings: list[str] = Field(default_factory=list)
+
+
+class FindingReviewRequest(BaseModel):
+    """Audited human review transition on an evidence finding."""
+
+    status: Literal["validated", "needs_validation", "rejected", "superseded"]
+    reviewer: str = Field(default="human_analyst", min_length=2, max_length=120)
+    rationale: str = Field(min_length=5, max_length=1000)
+    superseded_by_finding_id: str | None = None
+
+
+class FindingReviewResponse(BaseModel):
+    """Result of updating finding review status with immutable audit record."""
+
+    finding: EvidenceFindingSchema
+    audit_event: AuditEventSchema
+
+
+class DuplicateRecordItemSchema(BaseModel):
+    """Member item in a candidate duplicate cluster."""
+
+    record_type: Literal["finding", "opportunity"]
+    record_id: str
+    title: str
+    agent_or_sector: str
+    source_id: str | None = None
+    status: str
+    is_illustrative: bool = True
+
+
+class DuplicateClusterSchema(BaseModel):
+    """Transparent duplicate candidate group; never silently mutates sources."""
+
+    cluster_id: str
+    record_type: Literal["finding", "opportunity"]
+    similarity_score: float = Field(ge=0.0, le=1.0)
+    match_reasons: list[str] = Field(default_factory=list)
+    recommended_action: Literal[
+        "review_and_supersede_if_redundant",
+        "preserve_side_by_side_conflict",
+        "link_as_related_corridor",
+    ]
+    items: list[DuplicateRecordItemSchema] = Field(default_factory=list)
+
+
+class DeduplicationReportSchema(BaseModel):
+    """Non-destructive workspace deduplication scan across findings & opportunities."""
+
+    generated_at: datetime
+    finding_clusters: list[DuplicateClusterSchema] = Field(default_factory=list)
+    opportunity_clusters: list[DuplicateClusterSchema] = Field(default_factory=list)
+    canonical_aliases_checked: int
+    auto_merged_count: int = 0
+
+
+class OpportunityApprovalRequest(BaseModel):
+    """Human approval workflow decision on an opportunity."""
+
+    action: Literal[
+        "approve_for_feasibility",
+        "request_more_evidence",
+        "reject_candidate",
+        "clear_review_gate",
+    ]
+    reviewer: str = Field(default="human_analyst", min_length=2, max_length=120)
+    rationale: str = Field(min_length=5, max_length=1000)
+    override_gate: bool = False
+    override_justification: str | None = Field(default=None, max_length=1000)
+
+
+class OpportunityApprovalResponse(BaseModel):
+    """Outcome of opportunity review with explicit gate & override metadata."""
+
+    opportunity: OpportunitySummarySchema
+    gate_overridden: bool = False
+    active_blockers: list[str] = Field(default_factory=list)
+    audit_event: AuditEventSchema
+
+
+class ScoreScenarioRequest(BaseModel):
+    """Custom 9-dimension weight override simulation (read-only vs. baseline)."""
+
+    scenario_name: str = Field(default="Custom Weight Scenario", min_length=2, max_length=120)
+    weight_overrides: dict[OpportunityDimensionKey, float]
+
+
+class ScoreScenarioResponse(BaseModel):
+    """Side-by-side comparison of baseline vs. simulated scenario scores."""
+
+    opportunity_id: str
+    scenario_name: str
+    baseline_score: OpportunityScoreSchema
+    simulated_score: OpportunityScoreSchema
+    delta_attractiveness: float | None = None
+    baseline_mutated: bool = False

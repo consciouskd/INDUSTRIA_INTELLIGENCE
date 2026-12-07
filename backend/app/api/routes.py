@@ -34,12 +34,17 @@ from app.schemas.domain import (
     CommandCentreResponse,
     CompareSelectionRequest,
     CompareSelectionResponse,
+    DeduplicationReportSchema,
     EvidenceFindingSchema,
+    FindingReviewRequest,
+    FindingReviewResponse,
     ImportFlowResponse,
     ImportIntelligenceRunRequest,
     ManufacturingEvaluationResponse,
     ManufacturingRunRequest,
     MaterialToMarketChainResponse,
+    OpportunityApprovalRequest,
+    OpportunityApprovalResponse,
     OpportunityDetailSchema,
     OpportunitySummarySchema,
     PinCreateRequest,
@@ -53,11 +58,20 @@ from app.schemas.domain import (
     ResearchNoteCreate,
     ResearchNoteSchema,
     ReviewQueueItemSchema,
+    ScoreScenarioRequest,
+    ScoreScenarioResponse,
     SharedPipelineRunRequest,
     SharedPipelineRunResponse,
     SourceRecordSchema,
 )
 from app.schemas.health import SystemStatusResponse
+from app.services.deduplication import detect_workspace_duplicates
+from app.services.governance import (
+    ApprovalGateBlockedError,
+    review_finding_in_db,
+    review_opportunity_in_db,
+    simulate_opportunity_weight_scenario,
+)
 from app.services.import_flows import build_import_flows
 from app.services.research_canvas import answer_research_question
 from app.services.research_store import (
@@ -575,6 +589,91 @@ def get_material_to_market_chain(
 ) -> MaterialToMarketChainResponse:
     """Return end-to-end Material-to-Market lineage across Agents 1, 2, and 3."""
     return build_material_to_market_chain(db=db, corridor_id=corridor_id)
+
+
+@router.get(
+    "/api/v1/intelligence/duplicates",
+    response_model=DeduplicationReportSchema,
+    tags=["intelligence", "governance"],
+)
+def get_workspace_duplicates(
+    db: DbSession,
+    owner_id: WorkspaceOwner,
+) -> DeduplicationReportSchema:
+    """Detect candidate duplicates transparently without mutating or deleting source records."""
+    return detect_workspace_duplicates(db=db, owner_id=owner_id)
+
+
+@router.post(
+    "/api/v1/findings/{finding_id}/review",
+    response_model=FindingReviewResponse,
+    tags=["findings", "governance"],
+)
+def post_review_finding(
+    finding_id: str,
+    payload: FindingReviewRequest,
+    db: DbSession,
+) -> FindingReviewResponse:
+    """Audited status transition on an evidence finding preserving historical claim values."""
+    try:
+        return review_finding_in_db(db=db, finding_id=finding_id, payload=payload)
+    except LookupError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@router.post(
+    "/api/v1/opportunities/{opportunity_id}/review",
+    response_model=OpportunityApprovalResponse,
+    tags=["opportunities", "governance"],
+)
+def post_review_opportunity(
+    opportunity_id: str,
+    payload: OpportunityApprovalRequest,
+    db: DbSession,
+    owner_id: WorkspaceOwner,
+) -> OpportunityApprovalResponse:
+    """Apply an audited approval workflow action enforcing v1.1 evidence and risk gates."""
+    try:
+        return review_opportunity_in_db(
+            db=db,
+            opportunity_id=opportunity_id,
+            payload=payload,
+            owner_id=owner_id,
+        )
+    except LookupError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except ApprovalGateBlockedError as exc:
+        raise HTTPException(
+            status_code=409,
+            detail={"message": str(exc), "blockers": exc.blockers},
+        ) from exc
+
+
+@router.post(
+    "/api/v1/opportunities/{opportunity_id}/score-scenario",
+    response_model=ScoreScenarioResponse,
+    tags=["opportunities", "governance"],
+)
+def post_opportunity_score_scenario(
+    opportunity_id: str,
+    payload: ScoreScenarioRequest,
+    db: DbSession,
+    owner_id: WorkspaceOwner,
+) -> ScoreScenarioResponse:
+    """Evaluate custom 9-dimension score weights without mutating persisted baseline scores."""
+    try:
+        return simulate_opportunity_weight_scenario(
+            db=db,
+            opportunity_id=opportunity_id,
+            payload=payload,
+            owner_id=owner_id,
+        )
+    except LookupError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
 
 
 @router.get(

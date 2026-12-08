@@ -574,3 +574,80 @@ export interface MaterialToMarketChainResponse {
   sources: SourceRecord[];
   boundary_warnings: string[];
 }
+
+export interface FindingReviewRequest {
+  status: "validated" | "needs_validation" | "rejected" | "superseded";
+  reviewer: string;
+  rationale: string;
+  superseded_by_finding_id?: string | null;
+}
+
+export interface FindingReviewResponse {
+  finding: EvidenceFinding;
+  audit_event: AuditEvent;
+}
+
+export interface DuplicateRecordItem {
+  record_type: "finding" | "opportunity";
+  record_id: string;
+  title: string;
+  agent_or_sector: string;
+  source_id: string | null;
+  status: string;
+  is_illustrative: boolean;
+}
+
+export interface DuplicateCluster {
+  cluster_id: string;
+  record_type: "finding" | "opportunity";
+  similarity_score: number;
+  match_reasons: string[];
+  recommended_action:
+    | "review_and_supersede_if_redundant"
+    | "preserve_side_by_side_conflict"
+    | "link_as_related_corridor";
+  items: DuplicateRecordItem[];
+}
+
+export interface DeduplicationReport {
+  generated_at: string;
+  finding_clusters: DuplicateCluster[];
+  opportunity_clusters: DuplicateCluster[];
+  canonical_aliases_checked: number;
+  auto_merged_count: number;
+}
+
+export type OpportunityApprovalAction =
+  | "approve_for_feasibility"
+  | "request_more_evidence"
+  | "reject_candidate"
+  | "clear_review_gate";
+
+export interface OpportunityApprovalRequest {
+  action: OpportunityApprovalAction;
+  reviewer: string;
+  rationale: string;
+  override_gate: boolean;
+  override_justification?: string | null;
+}
+
+export interface OpportunityApprovalResponse {
+  opportunity: OpportunitySummary;
+  gate_overridden: boolean;
+  active_blockers: string[];
+  audit_event: AuditEvent;
+}
+
+export interface ScoreScenarioRequest {
+  scenario_name: string;
+  weight_overrides: Record<OpportunityDimensionKey, number>;
+}
+
+export interface ScoreScenarioResponse {
+  opportunity_id: string;
+  scenario_name: string;
+  baseline_score: OpportunityScore;
+  simulated_score: OpportunityScore;
+  delta_attractiveness: number | null;
+  baseline_mutated: boolean;
+}

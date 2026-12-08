@@ -2,10 +2,15 @@ import type {
   AgentRunRecord,
   CommandCentreData,
   CompareSelection,
+  DeduplicationReport,
   EvidenceFinding,
+  FindingReviewRequest,
+  FindingReviewResponse,
   ImportFlowData,
   ManufacturingEvaluationResponse,
   MaterialToMarketChainResponse,
+  OpportunityApprovalRequest,
+  OpportunityApprovalResponse,
   OpportunityDetail,
   OpportunitySummary,
   PinnedEvidence,
@@ -14,6 +19,8 @@ import type {
   ResearchAskResponse,
   ResearchHistoryItem,
   ResearchNote,
+  ScoreScenarioRequest,
+  ScoreScenarioResponse,
   SharedPipelineRunResponse,
   SourceRecord,
 } from "@/types/domain";
@@ -22,12 +29,39 @@ import type { SystemStatusResponse } from "@/types/system";
 export const API_BASE_URL =
   process.env.NEXT_PUBLIC_API_BASE_URL?.replace(/\/$/, "") ?? "http://localhost:8000";
 
+export class ApiHttpError extends Error {
+  readonly status: number;
+  readonly detail: unknown;
+
+  constructor(status: number, path: string, detail: unknown) {
+    const message =
+      typeof detail === "object" && detail !== null && "message" in detail
+        ? String((detail as { message: unknown }).message)
+        : typeof detail === "string"
+          ? detail
+          : `HTTP ${status} on ${path}`;
+    super(message);
+    this.name = "ApiHttpError";
+    this.status = status;
+    this.detail = detail;
+  }
+}
+
+async function parseErrorDetail(response: Response): Promise<unknown> {
+  try {
+    const data = (await response.json()) as { detail?: unknown };
+    return data?.detail ?? data;
+  } catch {
+    return null;
+  }
+}
+
 async function apiGet<T>(path: string): Promise<T> {
   const response = await fetch(`${API_BASE_URL}${path}`, {
     cache: "no-store",
   });
   if (!response.ok) {
-    throw new Error(`HTTP ${response.status} on ${path}`);
+    throw new ApiHttpError(response.status, path, await parseErrorDetail(response));
   }
   return (await response.json()) as T;
 }
@@ -39,7 +73,7 @@ async function apiPost<TReq, TRes>(path: string, body: TReq): Promise<TRes> {
     body: JSON.stringify(body),
   });
   if (!response.ok) {
-    throw new Error(`HTTP ${response.status} on ${path}`);
+    throw new ApiHttpError(response.status, path, await parseErrorDetail(response));
   }
   return (await response.json()) as TRes;
 }
@@ -51,7 +85,7 @@ async function apiPut<TReq, TRes>(path: string, body: TReq): Promise<TRes> {
     body: JSON.stringify(body),
   });
   if (!response.ok) {
-    throw new Error(`HTTP ${response.status} on ${path}`);
+    throw new ApiHttpError(response.status, path, await parseErrorDetail(response));
   }
   return (await response.json()) as TRes;
 }
@@ -61,7 +95,7 @@ async function apiDelete<TRes>(path: string): Promise<TRes> {
     method: "DELETE",
   });
   if (!response.ok) {
-    throw new Error(`HTTP ${response.status} on ${path}`);
+    throw new ApiHttpError(response.status, path, await parseErrorDetail(response));
   }
   return (await response.json()) as TRes;
 }
@@ -240,5 +274,39 @@ export function fetchMaterialToMarketChain(
 ): Promise<MaterialToMarketChainResponse> {
   return apiGet<MaterialToMarketChainResponse>(
     `/api/v1/intelligence/material-chain?corridor_id=${encodeURIComponent(corridorId)}`
+  );
+}
+
+export function fetchWorkspaceDuplicates(): Promise<DeduplicationReport> {
+  return apiGet<DeduplicationReport>("/api/v1/intelligence/duplicates");
+}
+
+export function reviewFinding(
+  findingId: string,
+  payload: FindingReviewRequest
+): Promise<FindingReviewResponse> {
+  return apiPost<FindingReviewRequest, FindingReviewResponse>(
+    `/api/v1/findings/${encodeURIComponent(findingId)}/review`,
+    payload
+  );
+}
+
+export function reviewOpportunity(
+  opportunityId: string,
+  payload: OpportunityApprovalRequest
+): Promise<OpportunityApprovalResponse> {
+  return apiPost<OpportunityApprovalRequest, OpportunityApprovalResponse>(
+    `/api/v1/opportunities/${encodeURIComponent(opportunityId)}/review`,
+    payload
+  );
+}
+
+export function simulateScoreScenario(
+  opportunityId: string,
+  payload: ScoreScenarioRequest
+): Promise<ScoreScenarioResponse> {
+  return apiPost<ScoreScenarioRequest, ScoreScenarioResponse>(
+    `/api/v1/opportunities/${encodeURIComponent(opportunityId)}/score-scenario`,
+    payload
   );
 }

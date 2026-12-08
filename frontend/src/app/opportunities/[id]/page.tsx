@@ -2,7 +2,7 @@
 
 import Link from "next/link";
 import { useParams } from "next/navigation";
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import {
   AlertTriangle,
   ArrowLeft,
@@ -11,13 +11,27 @@ import {
   FileText,
   GitBranch,
   History,
+  RotateCcw,
   ShieldAlert,
+  ShieldCheck,
+  SlidersHorizontal,
 } from "lucide-react";
 import { AppShell } from "@/components/AppShell";
 import { FreshnessBadge, ScoreStatusBadge, TrlBadge } from "@/components/SemanticBadge";
 import { ErrorState, LoadingState } from "@/components/StateFeedback";
-import { fetchOpportunityDetail } from "@/lib/api";
-import type { FinancialLayerMetrics, OpportunityDetail } from "@/types/domain";
+import {
+  ApiHttpError,
+  fetchOpportunityDetail,
+  reviewOpportunity,
+  simulateScoreScenario,
+} from "@/lib/api";
+import type {
+  FinancialLayerMetrics,
+  OpportunityApprovalAction,
+  OpportunityDetail,
+  OpportunityDimensionKey,
+  ScoreScenarioResponse,
+} from "@/types/domain";
 
 type DetailState =
   | { kind: "loading" }
@@ -75,11 +89,37 @@ export default function OpportunityDetailPage() {
   const opportunityId = params.id;
   const [state, setState] = useState<DetailState>({ kind: "loading" });
 
+  // Interactive 9-dimension weight scenario state (in percent 0..100, read-only vs baseline)
+  const [scenarioName, setScenarioName] = useState<string>("Import-Substitution Tilt");
+  const [weightPctMap, setWeightPctMap] = useState<Partial<Record<OpportunityDimensionKey, number>>>(
+    {}
+  );
+  const [scenarioResult, setScenarioResult] = useState<ScoreScenarioResponse | null>(null);
+  const [scenarioError, setScenarioError] = useState<string | null>(null);
+  const [simulatingScenario, setSimulatingScenario] = useState<boolean>(false);
+
+  // Human approval workflow state
+  const [approvalAction, setApprovalAction] =
+    useState<OpportunityApprovalAction>("approve_for_feasibility");
+  const [approvalReviewer, setApprovalReviewer] = useState<string>("human_analyst");
+  const [approvalRationale, setApprovalRationale] = useState<string>("");
+  const [overrideGate, setOverrideGate] = useState<boolean>(false);
+  const [overrideJustification, setOverrideJustification] = useState<string>("");
+  const [submittingApproval, setSubmittingApproval] = useState<boolean>(false);
+  const [approvalBlockers, setApprovalBlockers] = useState<string[]>([]);
+  const [approvalError, setApprovalError] = useState<string | null>(null);
+  const [approvalSuccess, setApprovalSuccess] = useState<string | null>(null);
+
   const loadDetail = useCallback(async () => {
     setState({ kind: "loading" });
     try {
       const data = await fetchOpportunityDetail(opportunityId);
       setState({ kind: "ready", data });
+      const initialWeights: Partial<Record<OpportunityDimensionKey, number>> = {};
+      for (const dim of data.score.dimensions) {
+        initialWeights[dim.dimension] = Number((dim.weight * 100).toFixed(1));
+      }
+      setWeightPctMap(initialWeights);
     } catch (error) {
       setState({
         kind: "error",
@@ -91,6 +131,115 @@ export default function OpportunityDetailPage() {
   useEffect(() => {
     void loadDetail();
   }, [loadDetail]);
+
+  const totalWeightPct = useMemo(() => {
+    if (state.kind !== "ready") return 100;
+    return state.data.score.dimensions.reduce((acc, dim) => {
+      return acc + (weightPctMap[dim.dimension] ?? dim.weight * 100);
+    }, 0);
+  }, [state, weightPctMap]);
+
+  const handleResetWeights = () => {
+    if (state.kind !== "ready") return;
+    const resetMap: Partial<Record<OpportunityDimensionKey, number>> = {};
+    for (const dim of state.data.score.dimensions) {
+      resetMap[dim.dimension] = Number((dim.weight * 100).toFixed(1));
+    }
+    setWeightPctMap(resetMap);
+    setScenarioResult(null);
+    setScenarioError(null);
+  };
+
+  const handleNormalizeWeights = () => {
+    if (state.kind !== "ready" || totalWeightPct <= 0) return;
+    const dims = state.data.score.dimensions;
+    const normalized: Partial<Record<OpportunityDimensionKey, number>> = {};
+    let running = 0;
+    dims.forEach((dim, idx) => {
+      const raw = weightPctMap[dim.dimension] ?? dim.weight * 100;
+      if (idx === dims.length - 1) {
+        normalized[dim.dimension] = Number(Math.max(0, 100 - running).toFixed(1));
+      } else {
+        const val = Number(((raw / totalWeightPct) * 100).toFixed(1));
+        normalized[dim.dimension] = val;
+        running += val;
+      }
+    });
+    setWeightPctMap(normalized);
+    setScenarioError(null);
+  };
+
+  const handleSimulateScenario = async () => {
+    if (state.kind !== "ready") return;
+    setSimulatingScenario(true);
+    setScenarioError(null);
+    try {
+      const weightOverrides = {} as Record<OpportunityDimensionKey, number>;
+      for (const dim of state.data.score.dimensions) {
+        const pct = weightPctMap[dim.dimension] ?? dim.weight * 100;
+        weightOverrides[dim.dimension] = Number((pct / 100).toFixed(4));
+      }
+      const res = await simulateScoreScenario(opportunityId, {
+        scenario_name: scenarioName.trim() || "Custom Weight Scenario",
+        weight_overrides: weightOverrides,
+      });
+      setScenarioResult(res);
+    } catch (error) {
+      setScenarioResult(null);
+      setScenarioError(error instanceof Error ? error.message : "Failed to simulate weights.");
+    } finally {
+      setSimulatingScenario(false);
+    }
+  };
+
+  const handleSubmitApproval = async () => {
+    if (approvalRationale.trim().length < 5) {
+      setApprovalError("Please provide a written rationale (at least 5 characters).");
+      return;
+    }
+    if (overrideGate && overrideJustification.trim().length < 15) {
+      setApprovalError(
+        "Override justification must be at least 15 characters when overriding an active gate."
+      );
+      return;
+    }
+
+    setSubmittingApproval(true);
+    setApprovalError(null);
+    setApprovalSuccess(null);
+    try {
+      const res = await reviewOpportunity(opportunityId, {
+        action: approvalAction,
+        reviewer: approvalReviewer.trim() || "human_analyst",
+        rationale: approvalRationale.trim(),
+        override_gate: overrideGate,
+        override_justification: overrideGate ? overrideJustification.trim() : null,
+      });
+      setApprovalBlockers(res.active_blockers);
+      setApprovalSuccess(
+        `Decision '${res.audit_event.action}' recorded (audit ${res.audit_event.event_id}). Needs human review: ${res.opportunity.needs_human_review ? "yes" : "no"}.`
+      );
+      setApprovalRationale("");
+      setOverrideJustification("");
+      setOverrideGate(false);
+      await loadDetail();
+    } catch (error) {
+      if (error instanceof ApiHttpError && error.status === 409) {
+        const detail = error.detail as { message?: string; blockers?: string[] } | null;
+        setApprovalBlockers(detail?.blockers ?? []);
+        setApprovalError(
+          detail?.message ??
+            "Approval blocked by active evidence or blocking-risk gates. Review or enable override with justification."
+        );
+      } else {
+        setApprovalError(
+          error instanceof Error ? error.message : "Failed to submit approval decision."
+        );
+      }
+    } finally {
+      setSubmittingApproval(false);
+    }
+  };
 
   return (
     <AppShell isIllustrative={state.kind === "ready" ? state.data.is_illustrative : true}>
@@ -162,8 +311,9 @@ export default function OpportunityDetailPage() {
               >
                 <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--border-hairline)] pb-3">
                   <div>
-                    <h2 className="text-base font-semibold text-[var(--text-primary)]">
-                      9-Dimension Scoring Breakdown
+                    <h2 className="flex items-center gap-2 text-base font-semibold text-[var(--text-primary)]">
+                      <SlidersHorizontal className="h-4 w-4 text-[var(--semantic-emerging)]" aria-hidden="true" />
+                      9-Dimension Scoring Breakdown &amp; Weight Scenario Tuner
                     </h2>
                     <p className="text-xs text-[var(--text-muted)]">
                       Model {state.data.score.score_model_version} · Missing core:{" "}
@@ -171,14 +321,85 @@ export default function OpportunityDetailPage() {
                       {state.data.score.missing_total_dimensions}
                     </p>
                   </div>
+                  <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
+                    <span
+                      className={`rounded-full border px-2.5 py-0.5 font-mono font-semibold ${
+                        Math.abs(totalWeightPct - 100) <= 0.15
+                          ? "border-emerald-300 bg-emerald-50 text-emerald-900"
+                          : "border-amber-300 bg-amber-50 text-amber-950"
+                      }`}
+                    >
+                      Scenario Sum: {totalWeightPct.toFixed(1)}%
+                    </span>
+                    <button
+                      type="button"
+                      onClick={handleNormalizeWeights}
+                      className="rounded border border-[var(--border-hairline)] bg-[var(--bg-canvas)] px-2 py-0.5 font-medium text-[var(--text-primary)] hover:bg-[var(--bg-subtle)]"
+                    >
+                      Normalize 100%
+                    </button>
+                    <button
+                      type="button"
+                      onClick={handleResetWeights}
+                      className="inline-flex items-center gap-1 rounded border border-[var(--border-hairline)] bg-[var(--bg-canvas)] px-2 py-0.5 font-medium text-[var(--text-secondary)] hover:bg-[var(--bg-subtle)]"
+                    >
+                      <RotateCcw className="h-3 w-3" aria-hidden="true" />
+                      Reset
+                    </button>
+                  </div>
                 </div>
+
+                <div className="mt-3 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-canvas)] p-2.5 text-xs">
+                  <input
+                    type="text"
+                    aria-label="Weight scenario name"
+                    value={scenarioName}
+                    onChange={(e) => setScenarioName(e.target.value)}
+                    placeholder="Scenario name..."
+                    className="min-w-[190px] flex-1 rounded border border-[var(--border-hairline)] bg-[var(--bg-surface)] px-2.5 py-1 text-xs text-[var(--text-primary)]"
+                  />
+                  <button
+                    type="button"
+                    disabled={simulatingScenario}
+                    onClick={() => void handleSimulateScenario()}
+                    className="rounded-lg bg-stone-900 px-3 py-1.5 text-xs font-medium text-white hover:bg-stone-800 disabled:opacity-50"
+                  >
+                    {simulatingScenario ? "Simulating..." : "Simulate Weight Scenario"}
+                  </button>
+                </div>
+
+                {scenarioError && (
+                  <p className="mt-2 text-xs font-medium text-red-700" role="alert">
+                    {scenarioError}
+                  </p>
+                )}
+
+                {scenarioResult && (
+                  <div className="mt-3 rounded-lg border border-sky-200 bg-sky-50 p-3 text-xs text-sky-950">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <span className="font-semibold">
+                        Scenario &ldquo;{scenarioResult.scenario_name}&rdquo; (Read-only ·
+                        baseline_mutated={String(scenarioResult.baseline_mutated)})
+                      </span>
+                      <span className="font-mono font-semibold">
+                        Baseline:{" "}
+                        {scenarioResult.baseline_score.attractiveness_score ?? "insufficient_evidence"}{" "}
+                        → Simulated:{" "}
+                        {scenarioResult.simulated_score.attractiveness_score ?? "insufficient_evidence"}
+                        {scenarioResult.delta_attractiveness !== null &&
+                          ` (Δ ${scenarioResult.delta_attractiveness >= 0 ? "+" : ""}${scenarioResult.delta_attractiveness})`}
+                      </span>
+                    </div>
+                  </div>
+                )}
 
                 <div className="mt-4 overflow-x-auto">
                   <table className="w-full border-collapse text-left text-xs">
                     <thead>
                       <tr className="border-b border-[var(--border-hairline)] text-[var(--text-muted)]">
                         <th className="py-2 pr-3 font-medium">Dimension</th>
-                        <th className="py-2 pr-3 font-medium">Weight</th>
+                        <th className="py-2 pr-3 font-medium">Baseline</th>
+                        <th className="py-2 pr-3 font-medium">Scenario (%)</th>
                         <th className="py-2 pr-3 font-medium">Score</th>
                         <th className="py-2 font-medium">Rationale &amp; Evidence</th>
                       </tr>
@@ -194,8 +415,26 @@ export default function OpportunityDetailPage() {
                               </span>
                             )}
                           </td>
-                          <td className="py-2.5 pr-3 font-mono">
+                          <td className="py-2.5 pr-3 font-mono text-[var(--text-muted)]">
                             {(dim.weight * 100).toFixed(0)}%
+                          </td>
+                          <td className="py-2.5 pr-3">
+                            <input
+                              type="number"
+                              min={0}
+                              max={100}
+                              step={0.5}
+                              aria-label={`Scenario weight percent for ${dim.label}`}
+                              value={weightPctMap[dim.dimension] ?? Number((dim.weight * 100).toFixed(1))}
+                              onChange={(e) => {
+                                const parsed = Number(e.target.value);
+                                setWeightPctMap((prev) => ({
+                                  ...prev,
+                                  [dim.dimension]: Number.isFinite(parsed) ? parsed : 0,
+                                }));
+                              }}
+                              className="w-16 rounded border border-[var(--border-hairline)] bg-[var(--bg-canvas)] px-1.5 py-0.5 font-mono text-xs text-[var(--text-primary)]"
+                            />
                           </td>
                           <td className="py-2.5 pr-3 font-mono font-semibold">
                             {dim.has_evidence && dim.score !== null ? (
@@ -259,6 +498,161 @@ export default function OpportunityDetailPage() {
                 </div>
               </section>
             </div>
+
+            <section
+              aria-label="Human approval workflow"
+              className="rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-surface)] p-6 text-xs"
+            >
+              <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--border-hairline)] pb-3">
+                <div>
+                  <h2 className="flex items-center gap-2 text-base font-semibold text-[var(--text-primary)]">
+                    <ShieldCheck className="h-4 w-4 text-[var(--semantic-validated)]" aria-hidden="true" />
+                    Human Approval &amp; Gate Governance
+                  </h2>
+                  <p className="mt-0.5 text-xs text-[var(--text-secondary)]">
+                    Approvals enforce insufficient-evidence and blocking-risk gates. Overrides require
+                    written justification (&ge;15 chars) and record an immutable audit trail.
+                  </p>
+                </div>
+                <span
+                  className={`rounded-full border px-3 py-0.5 font-mono text-[11px] font-semibold ${
+                    state.data.needs_human_review
+                      ? "border-amber-300 bg-amber-50 text-amber-950"
+                      : "border-emerald-300 bg-emerald-50 text-emerald-900"
+                  }`}
+                >
+                  {state.data.needs_human_review ? "Review Gate Open" : "Gate Cleared / Approved"}
+                </span>
+              </div>
+
+              <div className="mt-4 grid grid-cols-1 gap-4 md:grid-cols-2">
+                <div className="space-y-3">
+                  <div>
+                    <label
+                      htmlFor="approval-action-select"
+                      className="block font-medium text-[var(--text-primary)]"
+                    >
+                      Governance Action
+                    </label>
+                    <select
+                      id="approval-action-select"
+                      value={approvalAction}
+                      onChange={(e) => {
+                        setApprovalAction(e.target.value as OpportunityApprovalAction);
+                        setApprovalError(null);
+                      }}
+                      className="mt-1 w-full rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-canvas)] px-2.5 py-1.5 text-xs text-[var(--text-primary)]"
+                    >
+                      <option value="approve_for_feasibility">Approve for Feasibility Lab</option>
+                      <option value="clear_review_gate">Clear Human Review Gate</option>
+                      <option value="request_more_evidence">Request More Evidence (Keep Gate Open)</option>
+                      <option value="reject_candidate">Reject Candidate</option>
+                    </select>
+                  </div>
+
+                  <div>
+                    <label
+                      htmlFor="approval-reviewer-input"
+                      className="block font-medium text-[var(--text-primary)]"
+                    >
+                      Reviewer Identity
+                    </label>
+                    <input
+                      id="approval-reviewer-input"
+                      type="text"
+                      value={approvalReviewer}
+                      onChange={(e) => setApprovalReviewer(e.target.value)}
+                      className="mt-1 w-full rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-canvas)] px-2.5 py-1.5 text-xs text-[var(--text-primary)]"
+                    />
+                  </div>
+                </div>
+
+                <div className="space-y-3">
+                  <div>
+                    <label
+                      htmlFor="approval-rationale-input"
+                      className="block font-medium text-[var(--text-primary)]"
+                    >
+                      Decision Rationale (min 5 characters)
+                    </label>
+                    <textarea
+                      id="approval-rationale-input"
+                      rows={3}
+                      value={approvalRationale}
+                      onChange={(e) => setApprovalRationale(e.target.value)}
+                      placeholder="Document why this opportunity is ready or what evidence gaps remain..."
+                      className="mt-1 w-full rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-canvas)] px-2.5 py-1.5 text-xs text-[var(--text-primary)]"
+                    />
+                  </div>
+                </div>
+              </div>
+
+              {(state.data.score.status === "insufficient_evidence" ||
+                state.data.score.blocking_risk_flags.length > 0 ||
+                approvalBlockers.length > 0) && (
+                <div className="mt-4 space-y-2.5 rounded-lg border border-amber-300 bg-amber-50 p-3.5 text-amber-950">
+                  <p className="font-medium">
+                    Active Gate Constraints:{" "}
+                    <span className="font-mono">
+                      {[
+                        ...(state.data.score.status === "insufficient_evidence"
+                          ? ["insufficient_evidence_gate"]
+                          : []),
+                        ...state.data.score.blocking_risk_flags,
+                        ...approvalBlockers,
+                      ]
+                        .filter((v, i, arr) => arr.indexOf(v) === i)
+                        .join(", ")}
+                    </span>
+                  </p>
+                  <label className="inline-flex cursor-pointer items-center gap-2 font-medium">
+                    <input
+                      type="checkbox"
+                      checked={overrideGate}
+                      onChange={(e) => setOverrideGate(e.target.checked)}
+                      className="h-4 w-4 rounded border-amber-400"
+                    />
+                    Override active gate with mandatory written justification
+                  </label>
+                  {overrideGate && (
+                    <textarea
+                      aria-label="Mandatory gate override justification"
+                      rows={2}
+                      value={overrideJustification}
+                      onChange={(e) => setOverrideJustification(e.target.value)}
+                      placeholder="Explain why an exploratory override is warranted (min 15 characters)..."
+                      className="w-full rounded border border-amber-300 bg-white px-2.5 py-1.5 text-xs text-stone-900"
+                    />
+                  )}
+                </div>
+              )}
+
+              {approvalError && (
+                <div
+                  role="alert"
+                  className="mt-3 rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-xs text-red-900"
+                >
+                  {approvalError}
+                </div>
+              )}
+
+              {approvalSuccess && (
+                <div className="mt-3 rounded-lg border border-emerald-200 bg-emerald-50 px-3 py-2 text-xs text-emerald-950">
+                  {approvalSuccess}
+                </div>
+              )}
+
+              <div className="mt-4 flex justify-end">
+                <button
+                  type="button"
+                  disabled={submittingApproval}
+                  onClick={() => void handleSubmitApproval()}
+                  className="rounded-lg bg-stone-900 px-4 py-2 text-xs font-medium text-white hover:bg-stone-800 disabled:opacity-50"
+                >
+                  {submittingApproval ? "Recording Decision..." : "Record Audited Decision"}
+                </button>
+              </div>
+            </section>
 
             {state.data.process_routes.length > 0 && (
               <section

@@ -71,6 +71,8 @@ from app.schemas.domain import (
     SharedPipelineRunResponse,
     SourceRecordSchema,
     TradeAnalyticsResponse,
+    TradeCsvImportRequest,
+    TradeCsvImportResponse,
 )
 from app.schemas.health import SystemStatusResponse
 from app.services.deduplication import detect_workspace_duplicates
@@ -113,6 +115,7 @@ from app.services.source_registry import (
     list_hs_catalog_from_db,
 )
 from app.services.trade_analytics import compute_corridor_analytics
+from app.services.trade_csv_import import import_official_trade_csv
 from app.services.trade_store import (
     load_agent_runs_from_db,
     load_findings_from_db,
@@ -870,3 +873,20 @@ def get_trade_corridor_analytics(
         sector_vertical=sector_vertical,
         include_illustrative=include_illustrative,
     )
+
+
+@router.post(
+    "/api/v1/trade/import-csv",
+    response_model=TradeCsvImportResponse,
+    status_code=201,
+    tags=["trade", "external-data"],
+)
+def post_import_official_trade_csv(
+    payload: TradeCsvImportRequest,
+    db: DbSession,
+) -> TradeCsvImportResponse:
+    """Validate and ingest manual India Tradestat or DGCI&S official CSV exports."""
+    try:
+        return import_official_trade_csv(db=db, payload=payload)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc

@@ -51,6 +51,14 @@ OpportunityDimensionKey = Literal[
     "government_support",
 ]
 
+SectorVertical = Literal[
+    "li_ion_battery",
+    "solar_pv",
+    "critical_minerals",
+    "copper_alu_silver_ree",
+    "ewaste_pcb",
+]
+
 
 class SourceRecordSchema(BaseModel):
     """Canonical source provenance record."""
@@ -548,11 +556,40 @@ class ImportFlowResponse(BaseModel):
 
 
 class ImportIntelligenceRunRequest(BaseModel):
-    """Optional parameters for triggering the Import Intelligence agent."""
+    """Parameters for triggering the Import Intelligence agent."""
 
     periods: list[str] | None = None
     hs_codes: list[str] | None = None
+    sector_verticals: list[SectorVertical] | None = None
     use_live_comtrade: bool = False
+    frequency: Literal["annual", "monthly"] = "annual"
+    include_exports: bool = False
+    include_top_partners: bool = False
+    include_china_mirror: bool = False
+    apply_fx_normalization: bool = False
+
+
+class TradeCsvImportRequest(BaseModel):
+    """Validated manual import payload for official Tradestat / DGCI&S CSV tables."""
+
+    source_authority: Literal["tradestat", "dgcis"]
+    file_name: str = Field(min_length=3, max_length=255)
+    source_url: str = Field(min_length=8, max_length=1000)
+    publication_date: date | None = None
+    csv_content: str = Field(min_length=10)
+    fx_rate_usd_inr: float | None = Field(default=None, gt=0.0)
+
+
+class TradeCsvImportResponse(BaseModel):
+    """Result of validating and persisting manual Tradestat/DGCI&S trade CSV."""
+
+    sync_run_id: str
+    source_id: str
+    access_mechanism: str = "manual_import"
+    observations_imported: int
+    content_hash: str
+    warnings: list[str] = Field(default_factory=list)
+    imported_observations: list[TradeObservationSchema] = Field(default_factory=list)
 
 
 class AdvancedRecyclingRunRequest(BaseModel):
@@ -1043,15 +1080,6 @@ class FeasibilityContextResponse(BaseModel):
     required_measurements: list[str] = Field(default_factory=list)
     cluster_presets: list[ClusterBenchmarkPresetSchema] = Field(default_factory=list)
     saved_scenarios: list[FeasibilityScenarioDetailSchema] = Field(default_factory=list)
-
-
-SectorVertical = Literal[
-    "li_ion_battery",
-    "solar_pv",
-    "critical_minerals",
-    "copper_alu_silver_ree",
-    "ewaste_pcb",
-]
 
 
 class ExternalSourceRegistrySchema(BaseModel):

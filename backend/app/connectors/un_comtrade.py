@@ -16,8 +16,12 @@ logger = logging.getLogger("industria.comtrade")
 
 DATA_API_URL = "https://comtradeapi.un.org/data/v1/get/C/A/HS"
 PUBLIC_PREVIEW_URL = "https://comtradeapi.un.org/public/v1/preview/C/A/HS"
+MONTHLY_DATA_API_URL = "https://comtradeapi.un.org/data/v1/get/C/M/HS"
+MONTHLY_PUBLIC_PREVIEW_URL = "https://comtradeapi.un.org/public/v1/preview/C/M/HS"
 
 INDIA_COMTRADE_REPORTER_CODE = "699"  # Active UN Comtrade code for India (1975-present)
+CHINA_COMTRADE_PARTNER_CODE = "156"
+STRATEGIC_PARTNER_CODES = "0,156,410,392,704,276,842,784,36,152,360,458"
 
 # Documented UN Comtrade free-tier operational limits
 FREE_TIER_MAX_CALLS_PER_DAY = 500
@@ -243,6 +247,10 @@ def fetch_un_comtrade_raw(
     data_api_page_limit: int = DATA_API_MAX_RECORDS_PER_CALL,
     preview_page_limit: int = PUBLIC_PREVIEW_MAX_RECORDS_PER_CALL,
     max_pages: int = 5,
+    frequency: str = "annual",
+    flow_codes: str = "M",
+    partner_codes: str = "0,156",
+    reporter_code: str = INDIA_COMTRADE_REPORTER_CODE,
     client: httpx.Client | None = None,
     rate_limiter: ComtradeRateLimiter | None = None,
     sleep_fn: Callable[[float], None] = time.sleep,
@@ -251,15 +259,18 @@ def fetch_un_comtrade_raw(
     limiter = rate_limiter or DEFAULT_COMTRADE_RATE_LIMITER
     clean_period = period.replace("CY", "").strip()
     clean_key = subscription_key.strip() if subscription_key and subscription_key.strip() else None
+    is_monthly = frequency.strip().casefold() == "monthly"
+    auth_url = MONTHLY_DATA_API_URL if is_monthly else DATA_API_URL
+    preview_url = MONTHLY_PUBLIC_PREVIEW_URL if is_monthly else PUBLIC_PREVIEW_URL
 
     warnings: list[str] = []
     if clean_key:
-        url = DATA_API_URL
+        url = auth_url
         headers = {"Ocp-Apim-Subscription-Key": clean_key}
         mode = "un_comtrade_live"
         page_limit = min(data_api_page_limit, DATA_API_MAX_RECORDS_PER_CALL)
     else:
-        url = PUBLIC_PREVIEW_URL
+        url = preview_url
         headers = {}
         mode = "un_comtrade_public_preview"
         page_limit = min(preview_page_limit, PUBLIC_PREVIEW_MAX_RECORDS_PER_CALL)
@@ -285,13 +296,13 @@ def fetch_un_comtrade_raw(
     try:
         for part_codes in partitions:
             base_params = {
-                "reporterCode": INDIA_COMTRADE_REPORTER_CODE,
+                "reporterCode": reporter_code,
                 "cmdCode": ",".join(part_codes),
-                "partnerCode": "0,156",
+                "partnerCode": partner_codes,
                 "partner2Code": "0",
                 "customsCode": "C00",
                 "motCode": "0",
-                "flowCode": "M",
+                "flowCode": flow_codes,
                 "period": clean_period,
             }
             last_params = base_params
@@ -313,7 +324,7 @@ def fetch_un_comtrade_raw(
                     f"Authenticated UN Comtrade key rejected (HTTP {status_code}); "
                     "falling back to Public Preview endpoint."
                 )
-                url = PUBLIC_PREVIEW_URL
+                url = preview_url
                 headers = {}
                 mode = "un_comtrade_public_preview"
                 page_limit = min(preview_page_limit, PUBLIC_PREVIEW_MAX_RECORDS_PER_CALL)

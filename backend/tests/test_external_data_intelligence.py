@@ -6,6 +6,7 @@ from collections.abc import Generator
 from datetime import UTC, datetime
 from pathlib import Path
 
+import httpx
 import pytest
 from alembic.config import Config
 from fastapi.testclient import TestClient
@@ -13,6 +14,12 @@ from sqlalchemy import create_engine, text
 from sqlalchemy.orm import sessionmaker
 
 from alembic import command
+from app.agents.import_intelligence import parse_un_comtrade_payload
+from app.connectors.un_comtrade import (
+    MONTHLY_DATA_API_URL,
+    ComtradeRateLimiter,
+    fetch_un_comtrade_raw,
+)
 from app.core.config import get_settings
 from app.db.session import create_session_factory, get_db
 from app.fixtures.anchor_data import seed_anchor_fixtures
@@ -286,3 +293,216 @@ def test_postgres_0006_registry_and_sync_run_restart_persistence() -> None:
                 ).delete()
                 db2.commit()
         factory_2.kw["bind"].dispose()
+
+
+def test_comtrade_monthly_export_multipartner_and_mirror() -> None:
+    """Verify monthly C/M/HS routing, M+X flows, multi-partner parsing & mirror gap."""
+    captured_urls: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        captured_urls.append(str(request.url))
+        reporter = request.url.params.get("reporterCode")
+        if reporter == "156":
+            # China mirror export reported to India (partnerCode=699, flowCode=X)
+            return httpx.Response(
+                200,
+                json={
+                    "data": [
+                        {
+                            "period": "202405",
+                            "reporterCode": 156,
+                            "flowCode": "X",
+                            "partnerCode": 699,
+                            "partner2Code": 0,
+                            "classificationCode": "H6",
+                            "cmdCode": "280530",
+                            "customsCode": "C00",
+                            "motCode": 0,
+                            "netWgt": 90_000.0,
+                            "primaryValue": 10_000_000.0,
+                        }
+                    ]
+                },
+            )
+        # India (699) monthly C/M/HS import & export with World, China, and Australia
+        return httpx.Response(
+            200,
+            json={
+                "data": [
+                    {
+                        "period": "202405",
+                        "reporterCode": 699,
+                        "flowCode": "M",
+                        "partnerCode": 0,
+                        "partner2Code": 0,
+                        "classificationCode": "H6",
+                        "cmdCode": "280530",
+                        "customsCode": "C00",
+                        "motCode": 0,
+                        "netWgt": 200_000.0,
+                        "primaryValue": 20_000_000.0,
+                    },
+                    {
+                        "period": "202405",
+                        "reporterCode": 699,
+                        "flowCode": "M",
+                        "partnerCode": 156,
+                        "partner2Code": 0,
+                        "classificationCode": "H6",
+                        "cmdCode": "280530",
+                        "customsCode": "C00",
+                        "motCode": 0,
+                        "netWgt": 100_000.0,
+                        "primaryValue": 12_000_000.0,
+                    },
+                    {
+                        "period": "202405",
+                        "reporterCode": 699,
+                        "flowCode": "M",
+                        "partnerCode": 36,
+                        "partnerDesc": "Australia",
+                        "partner2Code": 0,
+                        "classificationCode": "H6",
+                        "cmdCode": "280530",
+                        "customsCode": "C00",
+                        "motCode": 0,
+                        "netWgt": 50_000.0,
+                        "primaryValue": 5_000_000.0,
+                    },
+                    {
+                        "period": "202405",
+                        "reporterCode": 699,
+                        "flowCode": "X",
+                        "partnerCode": 0,
+                        "partner2Code": 0,
+                        "classificationCode": "H6",
+                        "cmdCode": "280530",
+                        "customsCode": "C00",
+                        "motCode": 0,
+                        "netWgt": 10_000.0,
+                        "primaryValue": 2_000_000.0,
+                    },
+                    {
+                        "period": "202405",
+                        "reporterCode": 699,
+                        "flowCode": "X",
+                        "partnerCode": 156,
+                        "partner2Code": 0,
+                        "classificationCode": "H6",
+                        "cmdCode": "280530",
+                        "customsCode": "C00",
+                        "motCode": 0,
+                        "netWgt": 5_000.0,
+                        "primaryValue": 1_000_000.0,
+                    },
+                ]
+            },
+        )
+
+    with httpx.Client(transport=httpx.MockTransport(handler)) as client:
+        # First verify connector hits monthly Data API endpoint
+        raw_res = fetch_un_comtrade_raw(
+            hs_codes=["28053000"],
+            period="202405",
+            subscription_key="secret-test-key",
+            frequency="monthly",
+            flow_codes="M,X",
+            client=client,
+            rate_limiter=ComtradeRateLimiter(min_interval_seconds=0.0),
+            sleep_fn=lambda _: None,
+        )
+        assert raw_res.source_endpoint == MONTHLY_DATA_API_URL
+        assert any(u.startswith(MONTHLY_DATA_API_URL) for u in captured_urls)
+
+        # Verify parse_un_comtrade_payload preserves all named partners + derived RoW + mirror gap
+        obs = parse_un_comtrade_payload(
+            raw_res.raw_rows,
+            source_id="src-test-monthly",
+            retrieved_at=datetime.now(UTC),
+            frequency="monthly",
+            mirror_map={("28053000", "202405"): 10_000_000.0},
+            apply_fx_normalization=True,
+        )
+        imp = [o for o in obs if o.flow_direction == "import"]
+        exp = [o for o in obs if o.flow_direction == "export"]
+        assert len(imp) == 3  # Australia (36), China (156), Rest of World (3M residual)
+        assert len(exp) == 2  # China + Rest of World export
+        chn_imp = next(o for o in imp if o.origin_country == "China")
+        row_imp = next(o for o in imp if o.origin_country == "Rest of World")
+        assert chn_imp.frequency == "monthly"
+        assert chn_imp.period == "202405"
+        assert chn_imp.normalized_qty_tonnes == 100.0
+        assert chn_imp.unit_value_usd_per_t == 120_000.0
+        assert chn_imp.mirror_reported_usd == 10_000_000.0
+        assert chn_imp.mirror_gap_pct == pytest.approx(20.0, abs=0.05)
+        assert chn_imp.fx_rate_used == 83.68
+        assert row_imp.import_value_usd == 3_000_000.0  # 20M - (12M + 5M)
+
+
+def test_tradestat_dgcis_csv_importer_and_rollback(tmp_path: Path) -> None:
+    """Validate CSV ingestion sets access_mechanism=manual_import & rolls back bad rows."""
+    db_file = tmp_path / "csv_import.db"
+    engine = create_engine(
+        f"sqlite:///{db_file.as_posix()}", connect_args={"check_same_thread": False}
+    )
+    from app.models.entities import Base
+
+    Base.metadata.create_all(bind=engine)
+    session_local = sessionmaker(autocommit=False, autoflush=False, bind=engine)
+
+    def _override_db() -> Generator[object, None, None]:
+        db = session_local()
+        try:
+            yield db
+        finally:
+            db.close()
+
+    app.dependency_overrides[get_db] = _override_db
+    try:
+        with TestClient(app) as client:
+            bad = client.post(
+                "/api/v1/trade/import-csv",
+                json={
+                    "source_authority": "tradestat",
+                    "file_name": "bad_export.csv",
+                    "source_url": "https://tradestat.commerce.gov.in/",
+                    "csv_content": "hs_code,period,partner,value_usd\n8507,2024,China,bad_number",
+                },
+            )
+            assert bad.status_code == 400
+
+            good_csv = (
+                "hs_code,period,partner,flow,value_usd,quantity,unit\n"
+                "85051190,2024,China,import,80000000,1500000,kg\n"
+                "85051190,2024,Japan,import,20000000,250000,kg\n"
+                "85051190,2024,Germany,export,5000000,50000,kg\n"
+            )
+            ok = client.post(
+                "/api/v1/trade/import-csv",
+                json={
+                    "source_authority": "dgcis",
+                    "file_name": "dgcis_magnets_2024.csv",
+                    "source_url": "https://ftddp.dgciskol.gov.in/",
+                    "publication_date": "2026-10-15",
+                    "csv_content": good_csv,
+                },
+            )
+            assert ok.status_code == 201
+            body = ok.json()
+            assert body["access_mechanism"] == "manual_import"
+            assert body["observations_imported"] == 3
+            assert all(o["is_illustrative"] is False for o in body["imported_observations"])
+            assert body["imported_observations"][0]["normalized_qty_tonnes"] == 1500.0
+            assert body["imported_observations"][0]["china_share_pct"] == 80.0
+
+            analytics = client.get("/api/v1/trade/analytics?sector_vertical=copper_alu_silver_ree")
+            assert analytics.status_code == 200
+            item = analytics.json()["items"][0]
+            assert item["hs_code"] == "85051190"
+            assert item["total_import_usd"] == 100_000_000.0
+            assert item["total_export_usd"] == 5_000_000.0
+            assert item["trade_balance_usd"] == -95_000_000.0
+            assert item["hhi_basis"] == "full_partner_disaggregation"
+    finally:
+        app.dependency_overrides.clear()
+        engine.dispose()

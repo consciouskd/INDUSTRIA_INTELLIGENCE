@@ -1,7 +1,7 @@
 # 0005: Phase 3 Governance Workflows & Phase 4 Feasibility Lab Engine
 
-- **Status:** Proposed
-- **Date:** 2026-12-07
+- **Status:** Accepted
+- **Date:** 2026-12-09
 - **Canonical Spec Alignment:** `INDUSTRIA_INTELLIGENCE_PROJECT_INSTRUCTIONS.md` v1.1 (Sections 4, 5E, 5F, 7, 8, 9), `ADR 0001`–`0004`
 
 ## Context

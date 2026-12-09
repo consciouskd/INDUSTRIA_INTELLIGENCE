@@ -651,3 +651,176 @@ export interface ScoreScenarioResponse {
   delta_attractiveness: number | null;
   baseline_mutated: boolean;
 }
+
+export type ClusterPresetId =
+  | "custom"
+  | "gidc_gujarat"
+  | "midc_maharashtra"
+  | "sipcot_tamil_nadu";
+
+export type PowerSourceType = "grid_industrial" | "re_open_access";
+
+export interface FeasibilityAssumptionsInput {
+  currency_basis: string;
+  horizon_years: number;
+  usd_inr_rate: number | null;
+  annual_feedstock_capacity_tpa: number | null;
+  year1_utilization_pct: number;
+  year2_utilization_pct: number;
+  year3_plus_utilization_pct: number;
+  recovery_yield_pct: number | null;
+  product_purity_pct: number | null;
+  selling_price_inr_per_tonne: number | null;
+  selling_price_usd_per_tonne: number | null;
+  capex_inr_crore: number | null;
+  cluster_preset: ClusterPresetId;
+  land_lease_inr_lakh_per_year: number | null;
+  feedstock_cost_inr_per_tonne: number | null;
+  reagent_cost_inr_per_tonne: number | null;
+  power_source: PowerSourceType;
+  power_kwh_per_tonne: number | null;
+  power_tariff_inr_per_kwh: number | null;
+  logistics_inr_per_tonne: number | null;
+  fixed_om_inr_crore_per_year: number | null;
+  corporate_tax_rate_pct: number;
+  depreciation_years: number;
+  receivable_days: number;
+  inventory_days: number;
+  payable_days: number;
+  gst_itc_lag_days: number;
+  gst_rate_pct: number;
+  wacc_pct: number;
+}
+
+export interface YearlyCashFlowRow {
+  year: number;
+  utilization_pct: number;
+  feedstock_tonnes: number;
+  recovered_output_tonnes: number;
+  revenue_inr_crore: number;
+  variable_opex_inr_crore: number;
+  fixed_opex_inr_crore: number;
+  ebitda_inr_crore: number;
+  depreciation_inr_crore: number;
+  ebit_inr_crore: number;
+  tax_inr_crore: number;
+  working_capital_level_inr_crore: number;
+  delta_working_capital_inr_crore: number;
+  capex_outflow_inr_crore: number;
+  free_cash_flow_inr_crore: number;
+  cumulative_fcf_inr_crore: number;
+  discounted_fcf_inr_crore: number;
+  cumulative_discounted_fcf_inr_crore: number;
+}
+
+export interface UnitEconomicsSteadyState {
+  steady_state_year: number;
+  annual_feedstock_tonnes: number;
+  annual_recovered_tonnes: number;
+  effective_selling_price_inr_per_tonne: number;
+  revenue_inr_crore: number;
+  feedstock_opex_inr_crore: number;
+  reagent_opex_inr_crore: number;
+  power_opex_inr_crore: number;
+  logistics_opex_inr_crore: number;
+  fixed_om_and_lease_inr_crore: number;
+  total_opex_inr_crore: number;
+  cost_per_recovered_tonne_inr: number;
+  ebitda_inr_crore: number;
+  gross_margin_pct: number;
+  ebitda_margin_pct: number;
+  gst_working_capital_tieup_inr_crore: number;
+}
+
+export interface BreakEvenResult {
+  status: "achievable" | "unachievable_negative_contribution" | "insufficient_data";
+  contribution_margin_inr_per_feedstock_tonne: number | null;
+  break_even_annual_feedstock_tonnes: number | null;
+  break_even_annual_output_tonnes: number | null;
+  break_even_utilization_pct: number | null;
+  note: string;
+}
+
+export interface TornadoBar {
+  parameter_key: string;
+  parameter_label: string;
+  base_value_display: string;
+  swing_pct: number;
+  low_input_npv_inr_crore: number;
+  high_input_npv_inr_crore: number;
+  low_case_irr_pct: number | null;
+  high_case_irr_pct: number | null;
+  npv_spread_inr_crore: number;
+}
+
+export interface IrrComputation {
+  irr_pct: number | null;
+  status:
+    | "unique_solution"
+    | "multiple_sign_changes_ambiguous"
+    | "no_real_root"
+    | "insufficient_data";
+  sign_changes_count: number;
+  note: string;
+}
+
+export interface FeasibilityComputeRequest {
+  opportunity_id: string;
+  scenario_name: string;
+  save_scenario: boolean;
+  assumptions: FeasibilityAssumptionsInput;
+}
+
+export interface FeasibilityScenarioDetail {
+  scenario_id: string | null;
+  opportunity_id: string;
+  scenario_name: string;
+  evaluation_status: "evaluated" | "insufficient_data";
+  currency_basis: string;
+  horizon_years: number;
+  sourced_benchmarks: FinancialLayerMetrics;
+  assumptions: FeasibilityAssumptionsInput;
+  deterministic_outputs: FinancialLayerMetrics;
+  irr_detail: IrrComputation;
+  npv_inr_crore: number | null;
+  payback_years: number | null;
+  discounted_payback_years: number | null;
+  steady_state_unit_economics: UnitEconomicsSteadyState | null;
+  break_even: BreakEvenResult;
+  cashflow_schedule: YearlyCashFlowRow[];
+  tornado_sensitivity: TornadoBar[];
+  required_measurements: string[];
+  disclosure_notes: string[];
+  saved: boolean;
+  is_illustrative: boolean;
+  created_at: string | null;
+  updated_at: string | null;
+}
+
+export interface ClusterBenchmarkPreset {
+  preset_id: ClusterPresetId;
+  label: string;
+  state: string;
+  grid_tariff_inr_per_kwh: number;
+  re_open_access_tariff_inr_per_kwh: number;
+  typical_land_lease_inr_lakh_per_year: number;
+  disclosure_note: string;
+}
+
+export interface SourcedContextNote {
+  source_domain: "trade" | "recycling_route" | "manufacturing_route" | "finding";
+  reference_id: string;
+  title: string;
+  metric_summary: string;
+  source_id: string | null;
+  is_illustrative: boolean;
+}
+
+export interface FeasibilityContextResponse {
+  opportunity: OpportunitySummary;
+  sourced_benchmarks: FinancialLayerMetrics;
+  sourced_signals: SourcedContextNote[];
+  required_measurements: string[];
+  cluster_presets: ClusterBenchmarkPreset[];
+  saved_scenarios: FeasibilityScenarioDetail[];
+}

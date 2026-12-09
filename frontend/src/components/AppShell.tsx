@@ -4,6 +4,7 @@ import Link from "next/link";
 import { usePathname } from "next/navigation";
 import {
   Activity,
+  Calculator,
   Compass,
   GitBranch,
   Globe2,
@@ -17,6 +18,7 @@ const NAV_ITEMS = [
   { href: "/imports", label: "Import Flows", icon: Globe2 },
   { href: "/journey", label: "Material Journey", icon: GitBranch },
   { href: "/opportunities", label: "Opportunity Explorer", icon: Layers },
+  { href: "/feasibility", label: "Feasibility Lab", icon: Calculator },
   { href: "/observatory", label: "Agent Observatory", icon: Activity },
   { href: "/canvas", label: "Research Canvas", icon: MessageSquareText },
 ];

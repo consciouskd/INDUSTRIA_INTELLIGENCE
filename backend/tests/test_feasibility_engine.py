@@ -16,9 +16,15 @@ from app.core.config import get_settings
 from app.db.session import create_session_factory, get_db
 from app.fixtures.anchor_data import seed_anchor_fixtures
 from app.main import app
-from app.models.entities import AuditEventORM, Base
-from app.schemas.domain import FeasibilityAssumptionsInput
-from app.services.feasibility import evaluate_feasibility_pure, solve_irr_with_diagnostics
+from app.models.entities import AuditEventORM, Base, FinancialScenarioORM
+from app.schemas.domain import FeasibilityAssumptionsInput, FeasibilityComputeRequest
+from app.services.feasibility import (
+    delete_feasibility_scenario,
+    evaluate_and_save_feasibility,
+    evaluate_feasibility_pure,
+    get_feasibility_scenario,
+    solve_irr_with_diagnostics,
+)
 
 
 def _make_full_assumptions(**overrides: object) -> FeasibilityAssumptionsInput:
@@ -322,43 +328,57 @@ def test_postgres_feasibility_scenario_restart_persistence() -> None:
     from sqlalchemy import text
 
     try:
-        probe_factory = create_session_factory(settings.database_url)
-        with probe_factory() as db:
+        factory_1 = create_session_factory(settings.database_url)
+        with factory_1() as db:
             db.execute(text("SELECT 1"))
     except Exception as exc:
         pytest.skip(f"Live PostgreSQL not reachable: {exc}")
 
     created_id: str | None = None
+    owner_id = "pg-p4-verifier"
     try:
-        with TestClient(app) as client:
-            res = client.post(
-                "/api/v1/feasibility/evaluate",
-                json={
-                    "opportunity_id": "opp-li-blackmass-hydromet",
-                    "scenario_name": "PG Restart Persistence Case",
-                    "save_scenario": True,
-                    "assumptions": _make_full_assumptions().model_dump(),
-                },
+        with factory_1() as db1:
+            saved = evaluate_and_save_feasibility(
+                db1,
+                FeasibilityComputeRequest(
+                    opportunity_id="opp-li-blackmass-hydromet",
+                    scenario_name="PG Restart Persistence Case",
+                    save_scenario=True,
+                    assumptions=_make_full_assumptions(),
+                ),
+                owner_id=owner_id,
             )
-            assert res.status_code == 200
-            created_id = res.json()["scenario_id"]
+            assert saved.saved is True
+            assert saved.scenario_id is not None
+            created_id = saved.scenario_id
+    finally:
+        factory_1.kw["bind"].dispose()
 
-        # New session factory simulating backend process restart
-        fresh_factory = create_session_factory(settings.database_url)
-        with fresh_factory() as db:
+    # Brand new engine simulating backend process restart
+    factory_2 = create_session_factory(settings.database_url)
+    try:
+        with factory_2() as db2:
+            assert created_id is not None
+            loaded = get_feasibility_scenario(db2, created_id, owner_id=owner_id)
+            assert loaded.scenario_name == "PG Restart Persistence Case"
+            assert loaded.evaluation_status == "evaluated"
+            assert len(loaded.cashflow_schedule) == 6
+            assert loaded.npv_inr_crore is not None
+
             audits = (
-                db.query(AuditEventORM)
+                db2.query(AuditEventORM)
                 .filter(AuditEventORM.entity_id == created_id)
                 .all()
             )
             assert len(audits) == 1
             assert audits[0].action == "feasibility_scenario_saved"
-
-        with TestClient(app) as client:
-            loaded = client.get(f"/api/v1/feasibility/scenarios/{created_id}")
-            assert loaded.status_code == 200
-            assert loaded.json()["scenario_name"] == "PG Restart Persistence Case"
     finally:
         if created_id:
-            with TestClient(app) as client:
-                client.delete(f"/api/v1/feasibility/scenarios/{created_id}")
+            with factory_2() as db2:
+                delete_feasibility_scenario(db2, created_id, owner_id=owner_id)
+                db2.query(AuditEventORM).filter(AuditEventORM.entity_id == created_id).delete()
+                db2.query(FinancialScenarioORM).filter(
+                    FinancialScenarioORM.scenario_id == created_id
+                ).delete()
+                db2.commit()
+        factory_2.kw["bind"].dispose()

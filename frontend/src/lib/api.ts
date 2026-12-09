@@ -4,6 +4,9 @@ import type {
   CompareSelection,
   DeduplicationReport,
   EvidenceFinding,
+  FeasibilityComputeRequest,
+  FeasibilityContextResponse,
+  FeasibilityScenarioDetail,
   FindingReviewRequest,
   FindingReviewResponse,
   ImportFlowData,
@@ -308,5 +311,37 @@ export function simulateScoreScenario(
   return apiPost<ScoreScenarioRequest, ScoreScenarioResponse>(
     `/api/v1/opportunities/${encodeURIComponent(opportunityId)}/score-scenario`,
     payload
+  );
+}
+
+export function fetchFeasibilityContext(
+  opportunityId: string
+): Promise<FeasibilityContextResponse> {
+  return apiGet<FeasibilityContextResponse>(
+    `/api/v1/feasibility/context/${encodeURIComponent(opportunityId)}`
+  );
+}
+
+export function evaluateFeasibilityScenario(
+  payload: FeasibilityComputeRequest
+): Promise<FeasibilityScenarioDetail> {
+  return apiPost<FeasibilityComputeRequest, FeasibilityScenarioDetail>(
+    "/api/v1/feasibility/evaluate",
+    payload
+  );
+}
+
+export function fetchFeasibilityScenarios(
+  opportunityId?: string
+): Promise<FeasibilityScenarioDetail[]> {
+  const qs = opportunityId ? `?opportunity_id=${encodeURIComponent(opportunityId)}` : "";
+  return apiGet<FeasibilityScenarioDetail[]>(`/api/v1/feasibility/scenarios${qs}`);
+}
+
+export function deleteFeasibilityScenario(
+  scenarioId: string
+): Promise<{ deleted: boolean; scenario_id: string }> {
+  return apiDelete<{ deleted: boolean; scenario_id: string }>(
+    `/api/v1/feasibility/scenarios/${encodeURIComponent(scenarioId)}`
   );
 }

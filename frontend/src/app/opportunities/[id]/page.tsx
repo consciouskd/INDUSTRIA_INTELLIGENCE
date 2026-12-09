@@ -720,9 +720,17 @@ export default function OpportunityDetailPage() {
                 aria-label="Financial scenarios"
                 className="rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-surface)] p-6"
               >
-                <h2 className="text-base font-semibold text-[var(--text-primary)]">
-                  Financial Feasibility Snapshot (Zero Fabricated Economics)
-                </h2>
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <h2 className="text-base font-semibold text-[var(--text-primary)]">
+                    Financial Feasibility Snapshot (Zero Fabricated Economics)
+                  </h2>
+                  <Link
+                    href={`/feasibility?opportunityId=${encodeURIComponent(state.data.opportunity_id)}`}
+                    className="inline-flex items-center gap-1.5 rounded-lg bg-stone-900 px-3 py-1.5 text-xs font-medium text-white hover:bg-stone-800"
+                  >
+                    Open in Feasibility Lab &rarr;
+                  </Link>
+                </div>
                 {state.data.financial_scenarios.map((fin) => (
                   <div key={fin.scenario_id} className="mt-4 space-y-4">
                     <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-[var(--text-secondary)]">

@@ -845,3 +845,197 @@ def test_postgres_policy_regulation_restart_persistence() -> None:
         )
         db2.delete(row)
         db2.commit()
+
+
+def test_rem01_chronological_period_sorting_and_cagr_isolation() -> None:
+    """Verify REM-01: chronological CY/FY/H1/monthly parsing and live-vs-illustrative CAGR."""
+    from app.services.trade_analytics import parse_period_chronology
+
+    p_cy24 = parse_period_chronology("CY2024")
+    p_fy25 = parse_period_chronology("FY25")
+    p_h1 = parse_period_chronology("FY26-H1")
+    p_may24 = parse_period_chronology("202405")
+
+    assert p_cy24.span_kind == "annual" and p_cy24.series_year == 2024
+    assert p_fy25.span_kind == "annual" and p_fy25.series_year == 2025
+    assert p_h1.span_kind == "half_year" and p_h1.series_year is None
+    assert p_may24.span_kind == "monthly" and p_may24.series_year is None
+    assert p_may24.sort_key < p_cy24.sort_key < p_fy25.sort_key < p_h1.sort_key
+
+    now = datetime.now(UTC)
+    obs_mixed = [
+        TradeObservationSchema(
+            observation_id="obs-live-2024",
+            hs_code="28369100",
+            hs_revision="HS2022",
+            commodity_name="Lithium Carbonates",
+            origin_country="China",
+            is_china=True,
+            period="CY2024",
+            frequency="annual",
+            flow_direction="import",
+            import_value_usd=100_000_000.0,
+            quantity=5_000_000.0,
+            quantity_unit="kg",
+            normalized_qty_tonnes=5000.0,
+            unit_value_usd_per_t=20_000.0,
+            source_id="src-live",
+            retrieved_at=now,
+            is_illustrative=False,
+        ),
+        TradeObservationSchema(
+            observation_id="obs-illus-fy26h1",
+            hs_code="28369100",
+            hs_revision="HS2022",
+            commodity_name="Lithium Carbonates",
+            origin_country="China",
+            is_china=True,
+            period="FY26-H1",
+            frequency="annual",  # intentionally mislabeled like fixture to verify guard
+            flow_direction="import",
+            import_value_usd=210_000_000.0,
+            quantity=None,
+            quantity_unit="unknown_mixed_units",
+            source_id="src-illus",
+            retrieved_at=now,
+            is_illustrative=True,
+        ),
+        TradeObservationSchema(
+            observation_id="obs-live-202405",
+            hs_code="28369100",
+            hs_revision="HS2022",
+            commodity_name="Lithium Carbonates",
+            origin_country="China",
+            is_china=True,
+            period="202405",
+            frequency="monthly",
+            flow_direction="import",
+            import_value_usd=12_000_000.0,
+            source_id="src-live",
+            retrieved_at=now,
+            is_illustrative=False,
+        ),
+    ]
+    res = compute_corridor_analytics(obs_mixed, include_illustrative=True)
+    assert res.corridor_count == 1
+    item = res.items[0]
+    # Live CY2024 MUST NOT be masked by illustrative FY26-H1
+    assert item.latest_period == "CY2024"
+    assert item.unit_value_usd_per_t == 20_000.0
+    # Half-year FY26-H1 and monthly 202405 MUST NOT be mixed into annual CAGR
+    assert item.cagr_pct is None
+
+    # Adding live CY2022 computes clean 2-year CAGR (64M -> 100M = +25.0%)
+    obs_mixed.append(
+        TradeObservationSchema(
+            observation_id="obs-live-2022",
+            hs_code="28369100",
+            hs_revision="HS2022",
+            commodity_name="Lithium Carbonates",
+            origin_country="China",
+            is_china=True,
+            period="CY2022",
+            frequency="annual",
+            flow_direction="import",
+            import_value_usd=64_000_000.0,
+            source_id="src-live",
+            retrieved_at=now,
+            is_illustrative=False,
+        )
+    )
+    res2 = compute_corridor_analytics(obs_mixed, include_illustrative=True)
+    assert res2.items[0].cagr_pct == 25.0
+    assert res2.items[0].cagr_periods_used == "CY2022..CY2024"
+
+
+def test_rem02_idempotent_normalization_backfill(tmp_path: Path) -> None:
+    """Verify REM-02 normalization backfill preserves raw values and is idempotent."""
+    from app.models.entities import AuditEventORM, Base, TradeObservationORM
+    from app.services.trade_store import backfill_live_trade_normalization
+
+    db_file = tmp_path / "rem02.db"
+    engine = create_engine(
+        f"sqlite:///{db_file.as_posix()}", connect_args={"check_same_thread": False}
+    )
+    Base.metadata.create_all(bind=engine)
+    session_local = sessionmaker(autocommit=False, autoflush=False, bind=engine)
+    now = datetime.now(UTC)
+
+    with session_local() as db:
+        db.add(
+            TradeObservationORM(
+                observation_id="obs-rem02-cy24",
+                hs_code="28369100",
+                hs_revision="HS2022",
+                commodity_name="Lithium Carbonates",
+                period="CY2024",
+                frequency="annual",
+                flow_direction="import",
+                origin_country="China",
+                partner_code="156",
+                is_china=True,
+                import_value_usd=10_000_000.0,
+                quantity=500_000.0,
+                quantity_unit="kg",
+                normalized_qty_tonnes=None,
+                unit_value_usd_per_t=None,
+                fx_rate_used=None,
+                fx_source_id=None,
+                import_value_inr_crore=None,
+                source_id="src-test",
+                retrieved_at=now,
+                is_illustrative=False,
+            )
+        )
+        # Unknown period retains NULL FX without fabrication
+        db.add(
+            TradeObservationORM(
+                observation_id="obs-rem02-cy19",
+                hs_code="28369100",
+                hs_revision="HS2022",
+                commodity_name="Lithium Carbonates",
+                period="CY2019",
+                frequency="annual",
+                flow_direction="import",
+                origin_country="China",
+                partner_code="156",
+                is_china=True,
+                import_value_usd=5_000_000.0,
+                quantity=250_000.0,
+                quantity_unit="kg",
+                normalized_qty_tonnes=None,
+                unit_value_usd_per_t=None,
+                fx_rate_used=None,
+                fx_source_id=None,
+                import_value_inr_crore=None,
+                source_id="src-test",
+                retrieved_at=now,
+                is_illustrative=False,
+            )
+        )
+        db.commit()
+
+        first = backfill_live_trade_normalization(db)
+        assert first == {"inspected": 2, "updated": 2}
+        row24 = db.get(TradeObservationORM, "obs-rem02-cy24")
+        assert row24 is not None
+        assert row24.quantity == 500_000.0  # preserved raw kg
+        assert row24.import_value_usd == 10_000_000.0  # preserved raw USD
+        assert row24.normalized_qty_tonnes == 500.0
+        assert row24.unit_value_usd_per_t == 20_000.0
+        assert row24.fx_rate_used == 83.68
+        assert row24.fx_source_id == "src-fx-rbi-cy2024"
+        assert row24.import_value_inr_crore == 83.68
+
+        row19 = db.get(TradeObservationORM, "obs-rem02-cy19")
+        assert row19 is not None
+        assert row19.normalized_qty_tonnes == 250.0
+        assert row19.unit_value_usd_per_t == 20_000.0
+        assert row19.fx_rate_used is None
+        assert row19.import_value_inr_crore is None
+
+        # Second run must be idempotent (0 updates)
+        second = backfill_live_trade_normalization(db)
+        assert second == {"inspected": 2, "updated": 0}
+        assert db.query(AuditEventORM).filter_by(action="trade_normalization_backfill").count() == 1
+    engine.dispose()

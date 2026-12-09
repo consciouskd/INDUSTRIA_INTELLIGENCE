@@ -15,6 +15,7 @@ from app.schemas.domain import (
     SankeyNodeSchema,
     TradeObservationSchema,
 )
+from app.services.trade_analytics import parse_period_chronology
 from app.services.trade_store import load_sources_from_db
 from app.services.validation import compute_freshness_state
 
@@ -27,13 +28,18 @@ def build_import_flows(
     db: Session | None = None,
 ) -> ImportFlowResponse:
     """Filter HS trade observations and construct a cycle-free 5-layer Sankey graph."""
-    # Exclude aggregate "World (Total)" anchor rows so partner-level flows never double-count
+    # Exclude aggregate "World (Total)" anchor rows and export flows from Import Flow Sankey
     all_obs = [
         obs
         for obs in get_trade_observations(db=db)
-        if not obs.origin_country.casefold().startswith("world")
+        if obs.flow_direction == "import"
+        and not obs.origin_country.casefold().startswith("world")
     ]
-    available_periods = sorted({obs.period for obs in all_obs}, reverse=True)
+    available_periods = sorted(
+        {obs.period for obs in all_obs},
+        key=lambda p: parse_period_chronology(p).sort_key,
+        reverse=True,
+    )
     available_hs_codes = sorted({obs.hs_code for obs in all_obs})
 
     # Scope before origin_filter so China dependency denominator always uses total imports
@@ -120,15 +126,21 @@ def build_import_flows(
                 edge_china_shares[edge_key].append(obs.china_share_pct)
 
     sankey_links: list[SankeyLinkSchema] = []
+    used_node_names: set[str] = set()
     for edge_key, val_musd in edge_values.items():
+        rounded_val = round(val_musd, 4)
+        if rounded_val <= 0.0:
+            continue
         src_node, dst_node = edge_key
         shares = edge_china_shares[edge_key]
         avg_share = round(sum(shares) / len(shares), 1) if shares else None
+        used_node_names.add(src_node)
+        used_node_names.add(dst_node)
         sankey_links.append(
             SankeyLinkSchema(
                 source=src_node,
                 target=dst_node,
-                value=round(val_musd, 2),
+                value=rounded_val,
                 china_share_pct=avg_share,
                 hs_code=", ".join(sorted(edge_hs_codes[edge_key])),
                 hs_revision=", ".join(sorted(edge_revs[edge_key])),
@@ -136,6 +148,8 @@ def build_import_flows(
                 source_id=edge_source_ids[edge_key][0],
             )
         )
+    if sankey_links:
+        nodes_map = {k: v for k, v in nodes_map.items() if k in used_node_names}
 
     used_source_ids = {obs.source_id for obs in filtered}
     if db is not None:

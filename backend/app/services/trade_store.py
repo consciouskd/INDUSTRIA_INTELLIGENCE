@@ -1,6 +1,7 @@
 """Transactional PostgreSQL/SQLAlchemy persistence for trade observations, findings, and runs."""
 
 from datetime import UTC, datetime
+from uuid import uuid4
 
 from sqlalchemy import desc
 from sqlalchemy.orm import Session
@@ -22,6 +23,11 @@ from app.schemas.domain import (
     FindingStatus,
     SourceRecordSchema,
     TradeObservationSchema,
+)
+from app.services.normalization import (
+    compute_unit_value_usd_per_t,
+    normalize_quantity_to_tonnes,
+    normalize_usd_to_inr_crore,
 )
 from app.services.validation import compute_freshness_state
 
@@ -74,7 +80,49 @@ def _upsert_source(db: Session, src: SourceRecordSchema) -> None:
         existing.last_sync_status = src.last_sync_status
 
 
+def _enrich_observation_normalization(obs: TradeObservationSchema) -> TradeObservationSchema:
+    """Populate missing mass, unit-value, and INR fields without mutating raw source fields."""
+    logs = list(obs.transformation_log)
+    norm_tonnes = obs.normalized_qty_tonnes
+    if norm_tonnes is None and obs.quantity is not None:
+        q_res = normalize_quantity_to_tonnes(obs.quantity, obs.quantity_unit)
+        norm_tonnes = q_res.normalized_tonnes
+        if q_res.log_entry and q_res.log_entry not in logs:
+            logs.append(q_res.log_entry)
+
+    unit_val = obs.unit_value_usd_per_t
+    if unit_val is None and obs.import_value_usd is not None and norm_tonnes is not None:
+        unit_val = compute_unit_value_usd_per_t(obs.import_value_usd, norm_tonnes)
+        if unit_val is not None:
+            uv_log = f"Computed implied unit value ${unit_val:,.2f}/t."
+            if uv_log not in logs:
+                logs.append(uv_log)
+
+    inr_cr = obs.import_value_inr_crore
+    fx_rate = obs.fx_rate_used
+    fx_src = obs.fx_source_id
+    if inr_cr is None and obs.import_value_usd is not None:
+        fx_res = normalize_usd_to_inr_crore(obs.import_value_usd, obs.period)
+        inr_cr = fx_res.inr_crore
+        fx_rate = fx_res.fx_rate_used
+        fx_src = fx_res.fx_source_id
+        if fx_res.log_entry and fx_res.log_entry not in logs:
+            logs.append(fx_res.log_entry)
+
+    return obs.model_copy(
+        update={
+            "normalized_qty_tonnes": norm_tonnes,
+            "unit_value_usd_per_t": unit_val,
+            "import_value_inr_crore": inr_cr,
+            "fx_rate_used": fx_rate,
+            "fx_source_id": fx_src,
+            "transformation_log": logs,
+        }
+    )
+
+
 def _upsert_trade_observation(db: Session, obs: TradeObservationSchema) -> None:
+    obs = _enrich_observation_normalization(obs)
     existing = (
         db.query(TradeObservationORM)
         .filter_by(
@@ -446,3 +494,77 @@ def load_sources_from_db(db: Session) -> list[SourceRecordSchema]:
             )
         )
     return results
+
+
+def backfill_live_trade_normalization(
+    db: Session,
+    *,
+    actor: str = "system_rem02_backfill",
+) -> dict[str, int]:
+    """Idempotently backfill normalized tonnes, $/t, and RBI FX INR Cr on live trade rows."""
+    live_rows = (
+        db.query(TradeObservationORM)
+        .filter(TradeObservationORM.is_illustrative.is_(False))
+        .all()
+    )
+    inspected = len(live_rows)
+    updated = 0
+
+    for row in live_rows:
+        logs = list(row.transformation_log_json or [])
+        row_changed = False
+
+        if row.normalized_qty_tonnes is None and row.quantity is not None:
+            q_res = normalize_quantity_to_tonnes(row.quantity, row.quantity_unit)
+            if q_res.normalized_tonnes is not None:
+                row.normalized_qty_tonnes = q_res.normalized_tonnes
+                row_changed = True
+            if q_res.log_entry and q_res.log_entry not in logs:
+                logs.append(q_res.log_entry)
+                row_changed = True
+
+        if (
+            row.unit_value_usd_per_t is None
+            and row.import_value_usd is not None
+            and row.normalized_qty_tonnes is not None
+        ):
+            uv = compute_unit_value_usd_per_t(row.import_value_usd, row.normalized_qty_tonnes)
+            if uv is not None:
+                row.unit_value_usd_per_t = uv
+                uv_log = f"Computed implied unit value ${uv:,.2f}/t."
+                if uv_log not in logs:
+                    logs.append(uv_log)
+                row_changed = True
+
+        if row.import_value_inr_crore is None and row.import_value_usd is not None:
+            fx_res = normalize_usd_to_inr_crore(row.import_value_usd, row.period)
+            if fx_res.inr_crore is not None:
+                row.import_value_inr_crore = fx_res.inr_crore
+                row.fx_rate_used = fx_res.fx_rate_used
+                row.fx_source_id = fx_res.fx_source_id
+                row_changed = True
+            if fx_res.log_entry and fx_res.log_entry not in logs:
+                logs.append(fx_res.log_entry)
+                row_changed = True
+
+        if row_changed:
+            row.transformation_log_json = logs
+            updated += 1
+
+    if updated > 0:
+        db.add(
+            AuditEventORM(
+                event_id=f"aud-norm-{uuid4().hex[:12]}",
+                entity_type="trade_observation",
+                entity_id="live_trade_observations",
+                action="trade_normalization_backfill",
+                actor=actor,
+                detail=(
+                    f"REM-02 idempotent backfill normalized {updated}/{inspected} live "
+                    "observations (kg->tonnes /1000, $/t, RBI/FBIL reference FX) preserving "
+                    "raw quantity and import_value_usd."
+                ),
+            )
+        )
+    db.commit()
+    return {"inspected": inspected, "updated": updated}

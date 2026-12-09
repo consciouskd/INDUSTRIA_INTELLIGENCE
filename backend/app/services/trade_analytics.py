@@ -4,7 +4,9 @@ from __future__ import annotations
 
 import re
 from collections import defaultdict
+from dataclasses import dataclass
 from datetime import UTC, datetime
+from typing import Literal
 
 from app.schemas.domain import (
     TradeAnalyticsResponse,
@@ -14,16 +16,78 @@ from app.schemas.domain import (
 from app.services.hs_catalog import lookup_catalog_spec
 
 
-def _extract_period_year(period: str) -> int | None:
-    """Parse sortable numeric year from CY (2024), YYYYMM (202405), or FY26-H1."""
-    clean = period.strip().upper()
-    m_cy = re.match(r"^(?:CY)?(20\d{2})(?:\d{2})?$", clean)
+@dataclass(frozen=True)
+class ParsedPeriod:
+    """Chronological decomposition of CY/FY annual, half-year, and monthly periods."""
+
+    raw_label: str
+    end_year: int
+    end_month: int
+    span_rank: int
+    span_kind: Literal["annual", "half_year", "quarterly", "monthly", "unknown"]
+    calendar_system: Literal["cy", "fy", "unknown"]
+    series_year: int | None
+
+    @property
+    def sort_key(self) -> tuple[int, int, int, str]:
+        return (self.end_year, self.end_month, self.span_rank, self.raw_label)
+
+
+def parse_period_chronology(period: str) -> ParsedPeriod:
+    """Parse period label chronologically without lexicographical distortion."""
+    raw = period.strip()
+    clean = raw.upper()
+
+    # Monthly: YYYYMM or CY2024-05 or 2024-05
+    m_mon = re.match(r"^(?:CY)?(20\d{2})[-/]?(0[1-9]|1[0-2])$", clean)
+    if m_mon:
+        yr = int(m_mon.group(1))
+        mo = int(m_mon.group(2))
+        return ParsedPeriod(raw, yr, mo, 1, "monthly", "cy", None)
+
+    # Annual CY: CY2024 or 2024
+    m_cy = re.match(r"^(?:CY)?(20\d{2})$", clean)
     if m_cy:
-        return int(m_cy.group(1))
-    m_fy = re.match(r"^FY(\d{2})", clean)
+        yr = int(m_cy.group(1))
+        return ParsedPeriod(raw, yr, 12, 3, "annual", "cy", yr)
+
+    # Indian Fiscal Year Half-Year: FY26-H1 (Apr-Sep 2025), FY26-H2 (Oct 2025-Mar 2026)
+    m_fy_h = re.match(r"^FY(\d{2})[-_]?H([12])$", clean)
+    if m_fy_h:
+        fy_end_yr = 2000 + int(m_fy_h.group(1))
+        half = int(m_fy_h.group(2))
+        if half == 1:
+            return ParsedPeriod(raw, fy_end_yr - 1, 9, 2, "half_year", "fy", None)
+        return ParsedPeriod(raw, fy_end_yr, 3, 2, "half_year", "fy", None)
+
+    # Indian Fiscal Year Quarter: FY26-Q1..Q4
+    m_fy_q = re.match(r"^FY(\d{2})[-_]?Q([1-4])$", clean)
+    if m_fy_q:
+        fy_end_yr = 2000 + int(m_fy_q.group(1))
+        q = int(m_fy_q.group(2))
+        q_end_map = {
+            1: (fy_end_yr - 1, 6),
+            2: (fy_end_yr - 1, 9),
+            3: (fy_end_yr - 1, 12),
+            4: (fy_end_yr, 3),
+        }
+        ey, em = q_end_map[q]
+        return ParsedPeriod(raw, ey, em, 1, "quarterly", "fy", None)
+
+    # Full Indian Fiscal Year: FY25 (Apr 2024-Mar 2025) or FY2025
+    m_fy = re.match(r"^FY(\d{2}|\d{4})$", clean)
     if m_fy:
-        return 2000 + int(m_fy.group(1))
-    return None
+        num = int(m_fy.group(1))
+        fy_end_yr = num if num >= 2000 else 2000 + num
+        return ParsedPeriod(raw, fy_end_yr, 3, 3, "annual", "fy", fy_end_yr)
+
+    return ParsedPeriod(raw, 0, 0, 0, "unknown", "unknown", None)
+
+
+def _extract_period_year(period: str) -> int | None:
+    """Return comparable annual year ONLY for true full-year periods (never H1/monthly)."""
+    parsed = parse_period_chronology(period)
+    return parsed.series_year if parsed.span_kind == "annual" else None
 
 
 def compute_cagr_pct(
@@ -124,14 +188,29 @@ def compute_corridor_analytics(
         commodity_name = spec.commodity_label if spec else obs_list[0].commodity_name
         concordance_flag = spec.split_merge_flag if spec else "one_to_one"
 
-        annual_imports: dict[str, list[TradeObservationSchema]] = defaultdict(list)
+        annual_imports_live: dict[str, list[TradeObservationSchema]] = defaultdict(list)
+        annual_imports_illus: dict[str, list[TradeObservationSchema]] = defaultdict(list)
         all_periods: set[str] = set()
+        live_periods: set[str] = set()
         for o in obs_list:
             all_periods.add(o.period)
-            if o.flow_direction == "import" and o.frequency == "annual":
-                annual_imports[o.period].append(o)
+            if not o.is_illustrative:
+                live_periods.add(o.period)
+            parsed_p = parse_period_chronology(o.period)
+            if o.flow_direction == "import" and parsed_p.span_kind == "annual":
+                if o.is_illustrative:
+                    annual_imports_illus[o.period].append(o)
+                else:
+                    annual_imports_live[o.period].append(o)
 
-        latest_period = sorted(all_periods, reverse=True)[0]
+        # Prefer live periods over illustrative; prefer annual over partial/half-year snapshots
+        candidate_periods = live_periods if live_periods else all_periods
+        annual_candidates = [
+            p for p in candidate_periods if parse_period_chronology(p).span_kind == "annual"
+        ]
+        pool = annual_candidates if annual_candidates else list(candidate_periods)
+        latest_period = max(pool, key=lambda p: parse_period_chronology(p).sort_key)
+
         latest_scope = [o for o in obs_list if o.period == latest_period]
         imports_latest = [o for o in latest_scope if o.flow_direction == "import"]
         exports_latest = [o for o in latest_scope if o.flow_direction == "export"]
@@ -189,17 +268,24 @@ def compute_corridor_analytics(
             hhi_score = compute_hhi_from_values(partner_imp_map)
             hhi_basis = "full_partner_disaggregation"
 
-        # Multi-year CAGR across clean annual import totals
-        period_totals: list[tuple[int, str, float]] = []
-        for p, rows in annual_imports.items():
-            yr = _extract_period_year(p)
-            if yr is None:
+        # Multi-year CAGR strictly across comparable full-year series of matching provenance
+        # (never mix live vs illustrative or CY vs FY or half-year H1 into annual CAGR).
+        source_annual_map = (
+            annual_imports_live if annual_imports_live else annual_imports_illus
+        )
+        by_system: dict[str, list[tuple[int, str, float]]] = defaultdict(list)
+        for p, rows in source_annual_map.items():
+            parsed_p = parse_period_chronology(p)
+            if parsed_p.span_kind != "annual" or parsed_p.series_year is None:
                 continue
-            live_rows = [r for r in rows if not r.is_illustrative] or rows
-            s_val = sum(r.import_value_usd or 0.0 for r in live_rows)
+            s_val = sum(r.import_value_usd or 0.0 for r in rows)
             if s_val > 0:
-                period_totals.append((yr, p, s_val))
-        period_totals.sort(key=lambda item: item[0])
+                by_system[parsed_p.calendar_system].append((parsed_p.series_year, p, s_val))
+
+        period_totals: list[tuple[int, str, float]] = []
+        for sys_list in by_system.values():
+            if len(sys_list) >= len(period_totals):
+                period_totals = sorted(sys_list, key=lambda item: item[0])
 
         cagr_pct: float | None = None
         cagr_periods_used: str | None = None
@@ -214,11 +300,16 @@ def compute_corridor_analytics(
                 )
             else:
                 cagr_pct = compute_cagr_pct(start_v, end_v, end_yr - start_yr)
+                prov_lbl = "live" if annual_imports_live else "illustrative"
                 cagr_note = (
-                    f"Computed across {end_yr - start_yr} annual steps ({cagr_periods_used})."
+                    f"Computed across {end_yr - start_yr} comparable {prov_lbl} annual steps "
+                    f"({cagr_periods_used})."
                 )
         else:
-            cagr_note = "Requires >=2 distinct annual import periods."
+            cagr_note = (
+                "Requires >=2 comparable full-year periods of same provenance "
+                "(sub-annual H1/monthly excluded)."
+            )
 
         world_hs_exp, world_tot_exp = (
             world_hs_exports_map.get(hs_code, (None, None))
@@ -238,7 +329,9 @@ def compute_corridor_analytics(
             mirror_reported,
         )
 
-        sorted_periods = sorted(all_periods)
+        sorted_periods = sorted(
+            all_periods, key=lambda p: parse_period_chronology(p).sort_key
+        )
         period_range = (
             sorted_periods[0]
             if len(sorted_periods) == 1

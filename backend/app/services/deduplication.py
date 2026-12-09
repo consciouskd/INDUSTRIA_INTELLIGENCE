@@ -67,26 +67,32 @@ def detect_workspace_duplicates(
     seen_finding_pairs: set[tuple[str, str]] = set()
 
     for i, (f1, s1) in enumerate(finding_rows):
-        t1 = _tokens(f"{f1.title} {f1.claim}")
+        t1 = _tokens(f"{f1.title}")
         e1 = set(f1.entity_ids)
         for f2, s2 in finding_rows[i + 1 :]:
             pair_key = (f1.finding_id, f2.finding_id)
             if pair_key in seen_finding_pairs:
                 continue
 
-            reasons: list[str] = []
-            shared_entities = sorted(e1 & set(f2.entity_ids))
-            sim = _jaccard(t1, _tokens(f"{f2.title} {f2.claim}"))
+            # Findings explicitly pinned to disjoint canonical entities are distinct corridors
+            e2 = set(f2.entity_ids)
+            if e1 and e2 and e1.isdisjoint(e2):
+                continue
 
-            if s1.canonical_url == s2.canonical_url or (
+            reasons: list[str] = []
+            shared_entities = sorted(e1 & e2)
+            sim = _jaccard(t1, _tokens(f"{f2.title}"))
+
+            same_source = s1.canonical_url == s2.canonical_url or (
                 s1.content_hash and s1.content_hash == s2.content_hash
-            ):
+            )
+            if same_source and (shared_entities or sim >= 0.45):
                 reasons.append("shared_source_provenance")
             if shared_entities and f1.category == f2.category:
                 reasons.append(
                     f"shared_entity_and_category ({', '.join(shared_entities)} · {f1.category})"
                 )
-            if sim >= 0.45:
+            if sim >= 0.50:
                 reasons.append(f"high_claim_token_overlap ({sim:.2f})")
 
             # Distinct conflicting numerical measurements (e.g. 88% vs 74%) must stay side-by-side

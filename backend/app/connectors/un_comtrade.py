@@ -295,39 +295,23 @@ def fetch_un_comtrade_raw(
 
     try:
         for part_codes in partitions:
-            base_params = {
-                "reporterCode": reporter_code,
-                "cmdCode": ",".join(part_codes),
-                "partnerCode": partner_codes,
-                "partner2Code": "0",
-                "customsCode": "C00",
-                "motCode": "0",
-                "flowCode": flow_codes,
-                "period": clean_period,
-            }
-            last_params = base_params
-            rows, pages, truncated, status_code, err = _fetch_paginated_batch(
-                client=active_client,
-                url=url,
-                base_params=base_params,
-                headers=headers,
-                page_limit=page_limit,
-                rate_limiter=limiter,
-                secret_to_redact=clean_key,
-                max_pages=max_pages,
-                sleep_fn=sleep_fn,
+            period_slices = (
+                [p.strip() for p in clean_period.split(",") if p.strip()]
+                if mode == "un_comtrade_public_preview" and "," in clean_period
+                else [clean_period]
             )
-
-            # Fallback to Public Preview if authenticated key is rejected (401/403)
-            if err and clean_key and status_code in (401, 403):
-                warnings.append(
-                    f"Authenticated UN Comtrade key rejected (HTTP {status_code}); "
-                    "falling back to Public Preview endpoint."
-                )
-                url = preview_url
-                headers = {}
-                mode = "un_comtrade_public_preview"
-                page_limit = min(preview_page_limit, PUBLIC_PREVIEW_MAX_RECORDS_PER_CALL)
+            for period_slice in period_slices:
+                base_params = {
+                    "reporterCode": reporter_code,
+                    "cmdCode": ",".join(part_codes),
+                    "partnerCode": partner_codes,
+                    "partner2Code": "0",
+                    "customsCode": "C00",
+                    "motCode": "0",
+                    "flowCode": flow_codes,
+                    "period": period_slice,
+                }
+                last_params = base_params
                 rows, pages, truncated, status_code, err = _fetch_paginated_batch(
                     client=active_client,
                     url=url,
@@ -340,30 +324,67 @@ def fetch_un_comtrade_raw(
                     sleep_fn=sleep_fn,
                 )
 
-            total_pages += pages
-            if truncated:
-                any_truncated = True
-                warnings.append(
-                    f"UN Comtrade partition {part_codes} reached {page_limit * max_pages} "
-                    "records ceiling; results may be truncated—narrow HS codes or periods."
-                )
+                # Fallback to Public Preview if authenticated key is rejected (401/403)
+                if err and clean_key and status_code in (401, 403):
+                    warnings.append(
+                        f"Authenticated UN Comtrade key rejected (HTTP {status_code}); "
+                        "falling back to Public Preview endpoint."
+                    )
+                    url = preview_url
+                    headers = {}
+                    mode = "un_comtrade_public_preview"
+                    page_limit = min(preview_page_limit, PUBLIC_PREVIEW_MAX_RECORDS_PER_CALL)
+                    preview_periods = (
+                        [p.strip() for p in period_slice.split(",") if p.strip()]
+                        if "," in period_slice
+                        else [period_slice]
+                    )
+                    rows = []
+                    pages = 0
+                    truncated = False
+                    for prev_p in preview_periods:
+                        prev_params = {**base_params, "period": prev_p}
+                        p_rows, p_pages, p_trunc, status_code, err = _fetch_paginated_batch(
+                            client=active_client,
+                            url=url,
+                            base_params=prev_params,
+                            headers=headers,
+                            page_limit=page_limit,
+                            rate_limiter=limiter,
+                            secret_to_redact=clean_key,
+                            max_pages=max_pages,
+                            sleep_fn=sleep_fn,
+                        )
+                        rows.extend(p_rows)
+                        pages += p_pages
+                        truncated = truncated or p_trunc
+                        if err:
+                            break
 
-            if err:
-                safe_err = redact_secrets(err, clean_key)
-                return ComtradeFetchResult(
-                    raw_rows=[],
-                    source_endpoint=url,
-                    source_mode="curated_snapshot",
-                    retrieved_at=datetime.now(UTC),
-                    query_params=last_params,
-                    content_hash="",
-                    pages_fetched=total_pages,
-                    possibly_truncated=any_truncated,
-                    warnings=warnings,
-                    error=safe_err,
-                )
+                total_pages += pages
+                if truncated:
+                    any_truncated = True
+                    warnings.append(
+                        f"UN Comtrade partition {part_codes} reached {page_limit * max_pages} "
+                        "records ceiling; results may be truncated—narrow HS codes or periods."
+                    )
 
-            all_rows.extend(rows)
+                if err:
+                    safe_err = redact_secrets(err, clean_key)
+                    return ComtradeFetchResult(
+                        raw_rows=[],
+                        source_endpoint=url,
+                        source_mode="curated_snapshot",
+                        retrieved_at=datetime.now(UTC),
+                        query_params=last_params,
+                        content_hash="",
+                        pages_fetched=total_pages,
+                        possibly_truncated=any_truncated,
+                        warnings=warnings,
+                        error=safe_err,
+                    )
+
+                all_rows.extend(rows)
     finally:
         if owns_client:
             active_client.close()

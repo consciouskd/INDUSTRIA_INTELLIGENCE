@@ -1268,3 +1268,38 @@ class PolicyRegulationSchema(BaseModel):
     access_mechanism: str
     review_status: Literal["needs_validation", "validated", "rejected"] = "needs_validation"
     is_illustrative: bool = False
+
+
+class PolicyParseRequest(BaseModel):
+    """Official policy notification text/CSV/HTML excerpt for deterministic parsing."""
+
+    authority: Literal["CPCB", "MNRE", "MHI", "CBIC", "BIS"]
+    instrument_type: Literal["epr", "almm", "pli", "customs_tariff", "qco"]
+    title: str = Field(min_length=5, max_length=400)
+    notification_ref: str = Field(min_length=2, max_length=120)
+    source_url: str = Field(min_length=8, max_length=1000)
+    effective_date: date | None = None
+    document_text: str = Field(min_length=15, max_length=12000)
+    explicit_hs_codes: list[str] = Field(default_factory=list)
+    explicit_obligation_or_rate: str | None = None
+    access_mechanism: Literal["document_parse", "manual_import"] = "document_parse"
+
+
+class PolicyParseResponse(BaseModel):
+    """Parsed policy regulation paired with provenance, extracted codes & sync telemetry."""
+
+    sync_run_id: str
+    regulation: PolicyRegulationSchema
+    source: SourceRecordSchema
+    extracted_hs_codes: list[str] = Field(default_factory=list)
+    extracted_standards: list[str] = Field(default_factory=list)
+    extracted_rates: list[str] = Field(default_factory=list)
+    content_hash: str
+
+
+class PolicyReviewRequest(BaseModel):
+    """Human review decision on an ingested policy regulation."""
+
+    review_status: Literal["validated", "needs_validation", "rejected"]
+    reviewer: str = Field(default="human_analyst", min_length=2, max_length=120)
+    rationale: str = Field(min_length=5, max_length=1000)

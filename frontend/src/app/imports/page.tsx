@@ -4,10 +4,12 @@ import Link from "next/link";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import {
   AlertTriangle,
+  BarChart3,
   ExternalLink,
   Globe2,
   Play,
   RefreshCw,
+  Search,
   ShieldCheck,
 } from "lucide-react";
 import { AppShell } from "@/components/AppShell";
@@ -15,8 +17,31 @@ import { ImportSankeyChart } from "@/components/ImportSankeyChart";
 import { InfoTooltip } from "@/components/InfoTooltip";
 import { FreshnessBadge } from "@/components/SemanticBadge";
 import { EmptyState, ErrorState, LoadingState } from "@/components/StateFeedback";
-import { fetchImportFlows, runImportIntelligenceAgent } from "@/lib/api";
-import type { AgentRunRecord, ImportFlowData, SankeyLink, TradeObservation } from "@/types/domain";
+import {
+  fetchImportFlows,
+  fetchStrategicHsCatalog,
+  fetchTradeAnalytics,
+  resolveHsConcordance,
+  runImportIntelligenceAgent,
+} from "@/lib/api";
+import type {
+  AgentRunRecord,
+  HsConcordanceItem,
+  HsConcordanceResolution,
+  ImportFlowData,
+  SankeyLink,
+  SectorVertical,
+  TradeAnalyticsResponse,
+  TradeObservation,
+} from "@/types/domain";
+
+const VERTICAL_LABELS: Record<SectorVertical, string> = {
+  li_ion_battery: "Li-ion & Cathode",
+  solar_pv: "Solar PV",
+  critical_minerals: "Critical Minerals",
+  copper_alu_silver_ree: "Cu / Al / Ag / REE",
+  ewaste_pcb: "E-waste & PCB",
+};
 
 type FlowState =
   | { kind: "loading" }
@@ -36,6 +61,18 @@ export default function ImportFlowExplorerPage() {
   const [runningAgent, setRunningAgent] = useState(false);
   const [lastRun, setLastRun] = useState<AgentRunRecord | null>(null);
   const [runError, setRunError] = useState<string | null>(null);
+
+  // Strategic 29-corridor catalog, trade analytics & concordance lookup
+  const [catalog, setCatalog] = useState<HsConcordanceItem[]>([]);
+  const [analyticsSector, setAnalyticsSector] = useState<"all" | SectorVertical>("all");
+  const [analytics, setAnalytics] = useState<TradeAnalyticsResponse | null>(null);
+  const [analyticsLoading, setAnalyticsLoading] = useState(true);
+  const [analyticsError, setAnalyticsError] = useState<string | null>(null);
+
+  const [concordanceQuery, setConcordanceQuery] = useState("854140");
+  const [concordanceResult, setConcordanceResult] = useState<HsConcordanceResolution | null>(null);
+  const [concordanceLoading, setConcordanceLoading] = useState(false);
+  const [concordanceError, setConcordanceError] = useState<string | null>(null);
 
   const loadFlows = useCallback(async () => {
     setState((prev) => (prev.kind === "ready" ? prev : { kind: "loading" }));
@@ -60,6 +97,76 @@ export default function ImportFlowExplorerPage() {
   useEffect(() => {
     void loadFlows();
   }, [loadFlows]);
+
+  useEffect(() => {
+    let active = true;
+    void fetchStrategicHsCatalog()
+      .then((items) => {
+        if (active) setCatalog(items);
+      })
+      .catch(() => {
+        // Dropdown gracefully retains core fallback options if catalog fetch fails.
+      });
+    void resolveHsConcordance("854140")
+      .then((res) => {
+        if (active) setConcordanceResult(res);
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  useEffect(() => {
+    let active = true;
+    setAnalyticsLoading(true);
+    setAnalyticsError(null);
+    void fetchTradeAnalytics(analyticsSector === "all" ? undefined : analyticsSector, true)
+      .then((res) => {
+        if (active) setAnalytics(res);
+      })
+      .catch((err) => {
+        if (active) {
+          setAnalyticsError(
+            err instanceof Error ? err.message : "Failed to load corridor analytics."
+          );
+        }
+      })
+      .finally(() => {
+        if (active) setAnalyticsLoading(false);
+      });
+    return () => {
+      active = false;
+    };
+  }, [analyticsSector]);
+
+  const handleLookupConcordance = async (codeOverride?: string) => {
+    const code = (codeOverride ?? concordanceQuery).trim();
+    if (!code) return;
+    if (codeOverride) setConcordanceQuery(codeOverride);
+    setConcordanceLoading(true);
+    setConcordanceError(null);
+    try {
+      const res = await resolveHsConcordance(code);
+      setConcordanceResult(res);
+    } catch (err) {
+      setConcordanceError(
+        err instanceof Error ? err.message : "Concordance resolution failed."
+      );
+    } finally {
+      setConcordanceLoading(false);
+    }
+  };
+
+  const catalogByVertical = useMemo(() => {
+    const grouped = new Map<SectorVertical, HsConcordanceItem[]>();
+    for (const item of catalog) {
+      const list = grouped.get(item.sector_vertical) ?? [];
+      list.push(item);
+      grouped.set(item.sector_vertical, list);
+    }
+    return Array.from(grouped.entries());
+  }, [catalog]);
 
   const handleRunAgent = async (useLiveComtrade: boolean) => {
     setRunningAgent(true);
@@ -207,18 +314,34 @@ export default function ImportFlowExplorerPage() {
           </label>
 
           <label className="block">
-            <span className="text-xs font-medium text-[var(--text-muted)]">HS Code (HS 2022)</span>
+            <span className="text-xs font-medium text-[var(--text-muted)]">
+              HS Code ({catalog.length > 0 ? `${catalog.length} Strategic HS 2022` : "HS 2022"})
+            </span>
             <select
               value={hsCode}
               onChange={(e) => setHsCode(e.target.value)}
               className="mt-1 w-full rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-canvas)] px-3 py-1.5 text-sm"
             >
               <option value="all">All Tracked HS Codes</option>
-              <option value="85076000">85076000 · Li-ion Cells/Packs</option>
-              <option value="28369100">28369100 · Lithium Carbonates</option>
-              <option value="28252000">28252000 · Lithium Hydroxide</option>
-              <option value="85414300">85414300 · Solar PV Modules</option>
-              <option value="70071900">70071900 · Solar Glass</option>
+              {catalogByVertical.length > 0 ? (
+                catalogByVertical.map(([vertical, items]) => (
+                  <optgroup key={vertical} label={VERTICAL_LABELS[vertical] ?? vertical}>
+                    {items.map((item) => (
+                      <option key={item.hs_code_8} value={item.hs_code_8}>
+                        {item.hs_code_8} · {item.commodity_label}
+                      </option>
+                    ))}
+                  </optgroup>
+                ))
+              ) : (
+                <>
+                  <option value="85076000">85076000 · Li-ion Cells/Packs</option>
+                  <option value="28369100">28369100 · Lithium Carbonates</option>
+                  <option value="28252000">28252000 · Lithium Hydroxide</option>
+                  <option value="85414300">85414300 · Solar PV Modules</option>
+                  <option value="70071900">70071900 · Solar Glass</option>
+                </>
+              )}
             </select>
           </label>
 
@@ -484,6 +607,263 @@ export default function ImportFlowExplorerPage() {
             </section>
           </>
         )}
+
+        <section
+          aria-label="Strategic corridor analytics"
+          className="rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-surface)] p-6 space-y-4"
+        >
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div>
+              <h2 className="flex items-center gap-2 text-base font-semibold text-[var(--text-primary)]">
+                <BarChart3 className="h-4 w-4 text-[var(--semantic-import-exposure)]" aria-hidden="true" />
+                Strategic Corridor Analytics ({analytics?.corridor_count ?? 0} HS Corridors)
+              </h2>
+              <p className="text-xs text-[var(--text-secondary)]">
+                Concentration (HHI), unit values ($/t), 2-way balance, mirror discrepancy, and CAGR
+                computed deterministically from PostgreSQL trade observations. Click a row to filter
+                the Sankey explorer above.
+              </p>
+            </div>
+            <div className="flex flex-wrap items-center gap-1.5 text-xs">
+              {(["all", ...Object.keys(VERTICAL_LABELS)] as Array<"all" | SectorVertical>).map(
+                (vert) => (
+                  <button
+                    key={vert}
+                    type="button"
+                    onClick={() => setAnalyticsSector(vert)}
+                    className={`rounded-lg border px-2.5 py-1 font-medium ${
+                      analyticsSector === vert
+                        ? "border-slate-900 bg-slate-900 text-white"
+                        : "border-[var(--border-hairline)] bg-[var(--bg-canvas)] text-[var(--text-secondary)]"
+                    }`}
+                  >
+                    {vert === "all" ? "All 5 Verticals" : VERTICAL_LABELS[vert]}
+                  </button>
+                )
+              )}
+            </div>
+          </div>
+
+          {analyticsLoading ? (
+            <LoadingState message="Computing corridor analytics..." />
+          ) : analyticsError ? (
+            <ErrorState message={analyticsError} />
+          ) : !analytics || analytics.items.length === 0 ? (
+            <EmptyState
+              title="No corridors match this sector filter"
+              description="Select another vertical or run Live UN Comtrade sync."
+            />
+          ) : (
+            <>
+              <div className="overflow-x-auto">
+                <table className="w-full border-collapse text-left text-xs">
+                  <thead>
+                    <tr className="border-b border-[var(--border-hairline)] bg-[var(--bg-subtle)] text-[var(--text-muted)]">
+                      <th className="px-3 py-2 font-medium">HS Code / Corridor</th>
+                      <th className="px-3 py-2 font-medium">Imports (USD M)</th>
+                      <th className="px-3 py-2 font-medium">Exports (USD M)</th>
+                      <th className="px-3 py-2 font-medium">China Share</th>
+                      <th className="px-3 py-2 font-medium">Unit Value ($/t)</th>
+                      <th className="px-3 py-2 font-medium">HHI / Basis</th>
+                      <th className="px-3 py-2 font-medium">CAGR / Mirror Gap</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-[var(--border-hairline)]">
+                    {analytics.items.map((item) => (
+                      <tr
+                        key={item.hs_code}
+                        onClick={() => setHsCode(item.hs_code)}
+                        className="cursor-pointer hover:bg-[var(--bg-canvas)]"
+                      >
+                        <td className="px-3 py-2.5">
+                          <div className="flex items-center gap-1.5">
+                            <span className="font-mono font-semibold">{item.hs_code}</span>
+                            <span
+                              className={`rounded px-1.5 py-0.5 text-[10px] font-medium ${
+                                item.has_live_data
+                                  ? "bg-emerald-50 text-emerald-900"
+                                  : "bg-slate-100 text-slate-700"
+                              }`}
+                            >
+                              {item.has_live_data ? "Live Data" : "No Obs / Pending"}
+                            </span>
+                          </div>
+                          <div className="font-medium text-[var(--text-primary)]">
+                            {item.commodity_name}
+                          </div>
+                          <div className="text-[10px] text-[var(--text-muted)]">
+                            {VERTICAL_LABELS[item.sector_vertical as SectorVertical] ??
+                              item.sector_vertical}{" "}
+                            · {item.period_range}
+                          </div>
+                        </td>
+                        <td className="px-3 py-2.5 font-mono">
+                          {item.total_import_usd !== null
+                            ? `$${(item.total_import_usd / 1e6).toFixed(1)}M`
+                            : "unknown"}
+                        </td>
+                        <td className="px-3 py-2.5 font-mono">
+                          {item.total_export_usd !== null
+                            ? `$${(item.total_export_usd / 1e6).toFixed(1)}M`
+                            : "unknown"}
+                        </td>
+                        <td className="px-3 py-2.5 font-mono font-semibold">
+                          {item.china_share_pct !== null
+                            ? `${item.china_share_pct.toFixed(1)}%`
+                            : "unknown"}
+                        </td>
+                        <td className="px-3 py-2.5 font-mono">
+                          {item.unit_value_usd_per_t !== null
+                            ? `$${Math.round(item.unit_value_usd_per_t).toLocaleString("en-US")}/t`
+                            : "unknown"}
+                        </td>
+                        <td className="px-3 py-2.5">
+                          <div className="font-mono font-semibold">
+                            {item.hhi_score !== null ? Math.round(item.hhi_score) : "unknown"}
+                          </div>
+                          <div className="text-[10px] text-[var(--text-muted)]">
+                            {item.hhi_basis}
+                          </div>
+                        </td>
+                        <td className="px-3 py-2.5 font-mono text-[11px]">
+                          <div>
+                            CAGR:{" "}
+                            {item.cagr_pct !== null ? `${item.cagr_pct.toFixed(1)}%` : "unknown"}
+                          </div>
+                          <div className="text-[var(--text-muted)]">
+                            Mirror:{" "}
+                            {item.mirror_gap_pct !== null
+                              ? `${item.mirror_gap_pct.toFixed(1)}%`
+                              : "n/a"}
+                          </div>
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+              {analytics.methodology_notes.length > 0 && (
+                <ul className="list-disc space-y-1 border-t border-[var(--border-hairline)] pt-3 pl-5 text-[11px] text-[var(--text-muted)]">
+                  {analytics.methodology_notes.map((note) => (
+                    <li key={note}>{note}</li>
+                  ))}
+                </ul>
+              )}
+            </>
+          )}
+        </section>
+
+        <section
+          aria-label="HS concordance lookup"
+          className="rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-surface)] p-6 space-y-4"
+        >
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div>
+              <h2 className="flex items-center gap-2 text-base font-semibold text-[var(--text-primary)]">
+                <Search className="h-4 w-4 text-[var(--text-secondary)]" aria-hidden="true" />
+                HS 2012 / 2017 ↔ HS 2022 Concordance Lookup
+              </h2>
+              <p className="text-xs text-[var(--text-secondary)]">
+                Resolve legacy 6-digit or 8-digit customs headings (such as pre-2022 Solar PV{" "}
+                <code>854140</code> or battery scrap <code>854810</code>) to HS 2022 strategic
+                corridors without double-counting splits.
+              </p>
+            </div>
+            <div className="flex flex-wrap items-center gap-1.5 text-xs">
+              {["854140", "854810", "28369100", "28429090"].map((preset) => (
+                <button
+                  key={preset}
+                  type="button"
+                  onClick={() => void handleLookupConcordance(preset)}
+                  className="rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-canvas)] px-2.5 py-1 font-mono text-[11px] hover:bg-[var(--bg-subtle)]"
+                >
+                  Try {preset}
+                </button>
+              ))}
+            </div>
+          </div>
+
+          <form
+            onSubmit={(e) => {
+              e.preventDefault();
+              void handleLookupConcordance();
+            }}
+            className="flex flex-wrap items-center gap-2"
+          >
+            <input
+              type="text"
+              value={concordanceQuery}
+              onChange={(e) => setConcordanceQuery(e.target.value)}
+              placeholder="Enter 6- or 8-digit HS code (e.g. 854140, 854810)"
+              aria-label="HS code for concordance lookup"
+              className="w-72 rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-canvas)] px-3 py-1.5 font-mono text-sm"
+            />
+            <button
+              type="submit"
+              disabled={concordanceLoading}
+              className="rounded-lg bg-slate-900 px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-slate-800 disabled:opacity-50"
+            >
+              {concordanceLoading ? "Resolving…" : "Resolve HS Mapping"}
+            </button>
+          </form>
+
+          {concordanceError && (
+            <p role="alert" className="text-xs text-red-700">
+              {concordanceError}
+            </p>
+          )}
+
+          {concordanceResult && (
+            <div className="rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-canvas)] p-4 text-xs space-y-2">
+              <div className="flex flex-wrap items-center gap-2">
+                <span className="font-mono font-semibold text-[var(--text-primary)]">
+                  Query: {concordanceResult.query_code}
+                </span>
+                <span
+                  className={`rounded px-2 py-0.5 font-medium ${
+                    concordanceResult.matched
+                      ? "bg-emerald-50 text-emerald-900"
+                      : "bg-amber-50 text-amber-900"
+                  }`}
+                >
+                  {concordanceResult.matched
+                    ? `Mapped (${concordanceResult.related_hs2022_targets.length} HS 2022 target${
+                        concordanceResult.related_hs2022_targets.length === 1 ? "" : "s"
+                      })`
+                    : "Not in Strategic Catalog"}
+                </span>
+              </div>
+              <p className="text-[var(--text-secondary)]">{concordanceResult.resolution_note}</p>
+              {concordanceResult.related_hs2022_targets.length > 0 && (
+                <div className="grid grid-cols-1 gap-2 pt-1 md:grid-cols-2">
+                  {concordanceResult.related_hs2022_targets.map((target) => (
+                    <div
+                      key={target.hs_code_8}
+                      className="rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-surface)] p-3 space-y-1"
+                    >
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="font-mono font-semibold text-[var(--text-primary)]">
+                          HS 2022: {target.hs_code_8}
+                        </span>
+                        <span className="rounded bg-[var(--bg-subtle)] px-1.5 py-0.5 font-mono text-[10px]">
+                          {target.split_merge_flag}
+                        </span>
+                      </div>
+                      <div className="font-medium">{target.commodity_label}</div>
+                      <div className="text-[11px] text-[var(--text-muted)]">
+                        HS 2017: {target.hs2017_code ?? "n/a"} · HS 2012:{" "}
+                        {target.hs2012_code ?? "n/a"}
+                      </div>
+                      <div className="text-[11px] text-[var(--text-secondary)]">
+                        {target.concordance_note}
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+          )}
+        </section>
       </div>
     </AppShell>
   );

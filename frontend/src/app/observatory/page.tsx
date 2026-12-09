@@ -9,7 +9,9 @@ import {
   Database,
   FileWarning,
   GitCompare,
+  Globe,
   Play,
+  Scale,
   ShieldCheck,
 } from "lucide-react";
 import { AppShell } from "@/components/AppShell";
@@ -18,9 +20,13 @@ import { EmptyState, ErrorState, LoadingState } from "@/components/StateFeedback
 import {
   fetchAgentRuns,
   fetchFindings,
+  fetchPolicyRegulations,
+  fetchSourceRegistry,
   fetchSources,
+  fetchSyncRuns,
   fetchWorkspaceDuplicates,
   reviewFinding,
+  reviewPolicyRegulation,
   runAdvancedRecyclingAgent,
   runImportIntelligenceAgent,
   runManufacturingOpportunityAgent,
@@ -31,7 +37,12 @@ import type {
   DeduplicationReport,
   DuplicateCluster,
   EvidenceFinding,
+  ExternalSourceRegistryItem,
+  ExternalSyncRunItem,
   FindingStatus,
+  PolicyAuthority,
+  PolicyRegulationItem,
+  PolicyReviewStatus,
   SourceRecord,
 } from "@/types/domain";
 
@@ -43,6 +54,9 @@ type ObservatoryState =
       sources: SourceRecord[];
       runs: AgentRunRecord[];
       duplicates: DeduplicationReport;
+      registry: ExternalSourceRegistryItem[];
+      syncRuns: ExternalSyncRunItem[];
+      policies: PolicyRegulationItem[];
     }
   | { kind: "error"; message: string };
 
@@ -77,16 +91,33 @@ export default function AgentObservatoryPage() {
   const [submittingReview, setSubmittingReview] = useState<boolean>(false);
   const [reviewError, setReviewError] = useState<string | null>(null);
 
+  // External Source Registry & Official Policy Registry filters/actions
+  const [authorityFilter, setAuthorityFilter] = useState<"all" | PolicyAuthority>("all");
+  const [submittingPolicyId, setSubmittingPolicyId] = useState<string | null>(null);
+
   const loadData = useCallback(async () => {
     setState({ kind: "loading" });
     try {
-      const [findings, sources, runs, duplicates] = await Promise.all([
-        fetchFindings(),
-        fetchSources(),
-        fetchAgentRuns(),
-        fetchWorkspaceDuplicates(),
-      ]);
-      setState({ kind: "ready", findings, sources, runs, duplicates });
+      const [findings, sources, runs, duplicates, registry, syncRuns, policies] =
+        await Promise.all([
+          fetchFindings(),
+          fetchSources(),
+          fetchAgentRuns(),
+          fetchWorkspaceDuplicates(),
+          fetchSourceRegistry(),
+          fetchSyncRuns(undefined, 15),
+          fetchPolicyRegulations(),
+        ]);
+      setState({
+        kind: "ready",
+        findings,
+        sources,
+        runs,
+        duplicates,
+        registry,
+        syncRuns,
+        policies,
+      });
     } catch (error) {
       setState({
         kind: "error",
@@ -181,6 +212,39 @@ export default function AgentObservatoryPage() {
       setSubmittingReview(false);
     }
   };
+
+  const handlePolicyReview = async (
+    regulationId: string,
+    targetStatus: PolicyReviewStatus
+  ) => {
+    setSubmittingPolicyId(regulationId);
+    setActionMsg(null);
+    try {
+      const updated = await reviewPolicyRegulation(regulationId, {
+        review_status: targetStatus,
+        reviewer: reviewerName.trim() || "human_analyst",
+        rationale:
+          targetStatus === "validated"
+            ? "Verified regulatory notification text and HS code mapping in Observatory."
+            : "Flagged policy entry for additional official notification verification.",
+      });
+      setActionMsg(
+        `Policy ${updated.notification_ref} marked '${updated.review_status}' with immutable audit entry.`
+      );
+      await loadData();
+    } catch (error) {
+      setActionMsg(error instanceof Error ? error.message : "Failed to update policy review.");
+    } finally {
+      setSubmittingPolicyId(null);
+    }
+  };
+
+  const visiblePolicies = useMemo(() => {
+    if (state.kind !== "ready") return [];
+    return authorityFilter === "all"
+      ? state.policies
+      : state.policies.filter((p) => p.authority === authorityFilter);
+  }, [state, authorityFilter]);
 
   const visibleRuns = useMemo(() => {
     if (state.kind !== "ready") return [];
@@ -658,6 +722,270 @@ export default function AgentObservatoryPage() {
                   </tbody>
                 </table>
               </div>
+            </section>
+
+            <section aria-label="External source governance registry" className="space-y-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <h2 className="flex items-center gap-2 text-base font-semibold text-[var(--text-primary)]">
+                    <Globe className="h-4 w-4 text-[var(--text-secondary)]" aria-hidden="true" />
+                    External Source Governance Registry ({state.registry.length})
+                  </h2>
+                  <p className="text-xs text-[var(--text-secondary)]">
+                    Explicit API vs. bulk download vs. document-parse access mechanisms, licensing,
+                    rate limits, and recent PostgreSQL-persisted sync runs ({state.syncRuns.length} logged).
+                  </p>
+                </div>
+              </div>
+
+              {state.registry.length === 0 ? (
+                <EmptyState
+                  title="No external sources registered"
+                  description="External data connectors will appear here once initialized."
+                />
+              ) : (
+                <div className="overflow-x-auto rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-surface)]">
+                  <table className="w-full border-collapse text-left text-xs">
+                    <thead>
+                      <tr className="border-b border-[var(--border-hairline)] bg-[var(--bg-subtle)] text-[var(--text-muted)]">
+                        <th className="px-4 py-2.5 font-medium">Connector / Authority</th>
+                        <th className="px-4 py-2.5 font-medium">Access Mechanism</th>
+                        <th className="px-4 py-2.5 font-medium">License &amp; Restrictions</th>
+                        <th className="px-4 py-2.5 font-medium">Key / Rate Limit</th>
+                        <th className="px-4 py-2.5 font-medium">Last Sync</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-[var(--border-hairline)]">
+                      {state.registry.map((src) => (
+                        <tr key={src.source_key}>
+                          <td className="px-4 py-3">
+                            <div className="font-medium text-[var(--text-primary)]">
+                              {src.display_name}
+                            </div>
+                            <div className="text-[11px] text-[var(--text-muted)]">
+                              {src.authority} · {src.domain} · {src.cadence}
+                            </div>
+                          </td>
+                          <td className="px-4 py-3">
+                            <span className="rounded border border-[var(--border-hairline)] bg-[var(--bg-subtle)] px-2 py-0.5 font-mono text-[10px]">
+                              {src.access_mechanism}
+                            </span>
+                          </td>
+                          <td className="px-4 py-3 max-w-xs">
+                            <div className="font-medium text-[var(--text-primary)]">
+                              {src.license_classification}
+                            </div>
+                            {src.access_restriction_note && (
+                              <div className="text-[11px] text-[var(--text-muted)]">
+                                {src.access_restriction_note}
+                              </div>
+                            )}
+                          </td>
+                          <td className="px-4 py-3 text-[11px]">
+                            <div className="flex items-center gap-1.5">
+                              <span
+                                className={`rounded px-1.5 py-0.5 font-medium ${
+                                  src.auth_env_var
+                                    ? src.auth_configured
+                                      ? "bg-emerald-50 text-emerald-900"
+                                      : "bg-amber-50 text-amber-900"
+                                    : "bg-slate-100 text-slate-700"
+                                }`}
+                              >
+                                {src.auth_env_var
+                                  ? src.auth_configured
+                                    ? `${src.auth_env_var} active`
+                                    : `${src.auth_env_var} missing`
+                                  : "No API key required"}
+                              </span>
+                            </div>
+                            <div className="mt-1 text-[var(--text-muted)]">
+                              {src.rate_limit_spec ?? "No published quota"}
+                            </div>
+                          </td>
+                          <td className="px-4 py-3">
+                            <div className="flex items-center gap-2">
+                              <FreshnessBadge freshness={src.freshness} />
+                              <span className="font-mono text-[11px]">
+                                {src.last_sync_status}
+                              </span>
+                            </div>
+                            {src.last_sync_summary && (
+                              <div className="mt-1 max-w-xs truncate text-[11px] text-[var(--text-muted)]">
+                                {src.last_sync_summary}
+                              </div>
+                            )}
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              )}
+
+              {state.syncRuns.length > 0 && (
+                <div className="rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-surface)] p-4">
+                  <h3 className="text-xs font-semibold uppercase tracking-wide text-[var(--text-muted)]">
+                    Recent External Sync Runs
+                  </h3>
+                  <div className="mt-2 divide-y divide-[var(--border-hairline)] text-xs">
+                    {state.syncRuns.slice(0, 6).map((run) => (
+                      <div
+                        key={run.sync_run_id}
+                        className="flex flex-wrap items-center justify-between gap-2 py-2"
+                      >
+                        <div>
+                          <span className="font-mono font-medium text-[var(--text-primary)]">
+                            {run.source_key}
+                          </span>{" "}
+                          <span className="rounded bg-[var(--bg-subtle)] px-1.5 py-0.5 font-mono text-[10px]">
+                            {run.access_mechanism}
+                          </span>{" "}
+                          <span className="text-[var(--text-muted)]">{run.endpoint_or_file}</span>
+                        </div>
+                        <div className="flex items-center gap-3 font-mono text-[11px]">
+                          <span>
+                            {run.records_upserted}/{run.records_fetched} upserted
+                          </span>
+                          <span
+                            className={`rounded px-1.5 py-0.5 ${
+                              run.status === "completed" || run.status === "partial_warning"
+                                ? "bg-emerald-50 text-emerald-900"
+                                : "bg-amber-50 text-amber-900"
+                            }`}
+                          >
+                            {run.status}
+                          </span>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
+            </section>
+
+            <section aria-label="Official policy and compliance registry" className="space-y-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <h2 className="flex items-center gap-2 text-base font-semibold text-[var(--text-primary)]">
+                    <Scale className="h-4 w-4 text-[var(--text-secondary)]" aria-hidden="true" />
+                    Official Policy &amp; Compliance Registry ({visiblePolicies.length})
+                  </h2>
+                  <p className="text-xs text-[var(--text-secondary)]">
+                    CPCB EPR, MNRE ALMM, MHI PLI ACC, CBIC Customs Tariffs &amp; BIS QCOs. Parsed
+                    notifications enter as needs_validation until verified by a human reviewer.
+                  </p>
+                </div>
+                <div className="flex flex-wrap items-center gap-1.5 text-xs">
+                  {(["all", "CPCB", "MNRE", "MHI", "CBIC", "BIS"] as const).map((auth) => (
+                    <button
+                      key={auth}
+                      type="button"
+                      onClick={() => setAuthorityFilter(auth)}
+                      className={`rounded-lg border px-2.5 py-1 font-medium ${
+                        authorityFilter === auth
+                          ? "border-slate-900 bg-slate-900 text-white"
+                          : "border-[var(--border-hairline)] bg-[var(--bg-surface)] text-[var(--text-secondary)]"
+                      }`}
+                    >
+                      {auth === "all" ? "All Authorities" : auth}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              {visiblePolicies.length === 0 ? (
+                <EmptyState
+                  title="No policy regulations match this authority"
+                  description="Clear the authority filter or ingest a new official gazette notification."
+                />
+              ) : (
+                <div className="space-y-3">
+                  {visiblePolicies.map((reg) => {
+                    const badgeClass =
+                      reg.review_status === "validated"
+                        ? "border-emerald-300 bg-emerald-50 text-emerald-900"
+                        : reg.review_status === "rejected"
+                          ? "border-red-300 bg-red-50 text-red-900"
+                          : "border-amber-300 bg-amber-50 text-amber-900";
+                    return (
+                      <div
+                        key={reg.regulation_id}
+                        className="rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-surface)] p-4 text-xs"
+                      >
+                        <div className="flex flex-wrap items-start justify-between gap-2">
+                          <div className="space-y-1">
+                            <div className="flex flex-wrap items-center gap-2">
+                              <span className="rounded bg-slate-900 px-2 py-0.5 font-mono text-[10px] font-semibold text-white">
+                                {reg.authority}
+                              </span>
+                              <span className="rounded bg-[var(--bg-subtle)] px-2 py-0.5 font-mono text-[10px]">
+                                {reg.instrument_type}
+                              </span>
+                              <span
+                                className={`rounded border px-2 py-0.5 font-medium ${badgeClass}`}
+                              >
+                                {reg.review_status}
+                              </span>
+                              <span className="rounded border border-[var(--border-hairline)] px-2 py-0.5 font-mono text-[10px] text-[var(--text-muted)]">
+                                {reg.access_mechanism}
+                              </span>
+                              {reg.is_illustrative && (
+                                <span className="rounded border border-amber-300 bg-amber-50 px-2 py-0.5 text-[10px] font-medium text-amber-900">
+                                  Baseline Reference
+                                </span>
+                              )}
+                            </div>
+                            <h3 className="text-sm font-semibold text-[var(--text-primary)]">
+                              {reg.title}
+                            </h3>
+                            <p className="text-[var(--text-secondary)]">{reg.summary}</p>
+                          </div>
+                          <div className="flex shrink-0 items-center gap-1.5">
+                            <button
+                              type="button"
+                              disabled={submittingPolicyId === reg.regulation_id}
+                              onClick={() => handlePolicyReview(reg.regulation_id, "validated")}
+                              className="rounded-lg bg-emerald-700 px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-emerald-800 disabled:opacity-50"
+                            >
+                              {submittingPolicyId === reg.regulation_id ? "Saving…" : "Validate"}
+                            </button>
+                            <button
+                              type="button"
+                              disabled={submittingPolicyId === reg.regulation_id}
+                              onClick={() =>
+                                handlePolicyReview(reg.regulation_id, "needs_validation")
+                              }
+                              className="rounded-lg border border-amber-300 bg-amber-50 px-2.5 py-1 text-[11px] font-medium text-amber-900 hover:bg-amber-100 disabled:opacity-50"
+                            >
+                              Needs Validation
+                            </button>
+                          </div>
+                        </div>
+
+                        <div className="mt-3 flex flex-wrap items-center gap-x-4 gap-y-1 border-t border-[var(--border-hairline)] pt-2 text-[11px] text-[var(--text-muted)]">
+                          <span>
+                            <strong>Ref:</strong> {reg.notification_ref}
+                          </span>
+                          <span>
+                            <strong>Effective:</strong> {reg.effective_date ?? "unknown"}
+                          </span>
+                          {reg.obligation_or_rate && (
+                            <span>
+                              <strong>Key Obligation/Rate:</strong> {reg.obligation_or_rate}
+                            </span>
+                          )}
+                          {reg.hs_codes.length > 0 && (
+                            <span className="font-mono">
+                              <strong>HS Codes:</strong> {reg.hs_codes.join(", ")}
+                            </span>
+                          )}
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
             </section>
           </div>
         )}

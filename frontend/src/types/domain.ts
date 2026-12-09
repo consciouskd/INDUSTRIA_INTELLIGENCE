@@ -824,3 +824,133 @@ export interface FeasibilityContextResponse {
   cluster_presets: ClusterBenchmarkPreset[];
   saved_scenarios: FeasibilityScenarioDetail[];
 }
+
+
+export type SectorVertical =
+  | "li_ion_battery"
+  | "solar_pv"
+  | "critical_minerals"
+  | "copper_alu_silver_ree"
+  | "ewaste_pcb";
+
+export interface ExternalSourceRegistryItem {
+  source_key: string;
+  display_name: string;
+  domain: string;
+  authority: string;
+  base_url: string;
+  access_mechanism: "official_api" | "bulk_download" | "document_parse" | "manual_import";
+  license_classification: string;
+  auth_env_var: string | null;
+  cadence: Cadence;
+  rate_limit_spec: string | null;
+  access_restriction_note: string | null;
+  is_enabled: boolean;
+  auth_configured: boolean;
+  last_sync_at: string | null;
+  last_sync_status: string;
+  last_sync_summary: string | null;
+  freshness: FreshnessState;
+  cursor_state: Record<string, unknown>;
+}
+
+export interface ExternalSyncRunItem {
+  sync_run_id: string;
+  source_key: string;
+  endpoint_or_file: string;
+  access_mechanism: "official_api" | "bulk_download" | "document_parse" | "manual_import";
+  query_params: Record<string, unknown>;
+  content_hash: string | null;
+  records_fetched: number;
+  records_upserted: number;
+  warnings: string[];
+  status: string;
+  error_message: string | null;
+  started_at: string;
+  finished_at: string | null;
+}
+
+export interface HsConcordanceItem {
+  hs_code_8: string;
+  hs6_code: string;
+  sector_vertical: SectorVertical;
+  commodity_label: string;
+  hs2022_code: string;
+  hs2017_code: string | null;
+  hs2012_code: string | null;
+  split_merge_flag: "one_to_one" | "split_from_prior" | "new_in_hs2022";
+  concordance_note: string;
+  application_label: string | null;
+  buyer_sector_label: string | null;
+  policy_levers: string[];
+  opportunity_id: string | null;
+  is_active: boolean;
+}
+
+export interface HsConcordanceResolution {
+  query_code: string;
+  matched: boolean;
+  exact_match: HsConcordanceItem | null;
+  related_hs2022_targets: HsConcordanceItem[];
+  resolution_note: string;
+}
+
+export interface TradeCorridorAnalyticsItem {
+  hs_code: string;
+  commodity_name: string;
+  sector_vertical: string;
+  period_range: string;
+  latest_period: string | null;
+  total_import_usd: number | null;
+  total_export_usd: number | null;
+  trade_balance_usd: number | null;
+  china_import_usd: number | null;
+  rest_of_world_import_usd: number | null;
+  china_share_pct: number | null;
+  normalized_import_tonnes: number | null;
+  unit_value_usd_per_t: number | null;
+  hhi_score: number | null;
+  hhi_basis: "full_partner_disaggregation" | "lower_bound_china_vs_row" | "insufficient_data";
+  cagr_pct: number | null;
+  cagr_periods_used: number;
+  cagr_note: string | null;
+  rca_index: number | null;
+  rca_note: string | null;
+  mirror_reported_usd: number | null;
+  mirror_gap_pct: number | null;
+  concordance_flag: string | null;
+  has_live_data: boolean;
+}
+
+export interface TradeAnalyticsResponse {
+  generated_at: string;
+  corridor_count: number;
+  items: TradeCorridorAnalyticsItem[];
+  methodology_notes: string[];
+}
+
+export type PolicyAuthority = "CPCB" | "MNRE" | "MHI" | "CBIC" | "BIS";
+export type PolicyInstrumentType = "epr" | "almm" | "pli" | "customs_tariff" | "qco";
+export type PolicyReviewStatus = "needs_validation" | "validated" | "rejected";
+
+export interface PolicyRegulationItem {
+  regulation_id: string;
+  authority: PolicyAuthority;
+  instrument_type: PolicyInstrumentType;
+  title: string;
+  notification_ref: string;
+  effective_date: string | null;
+  hs_codes: string[];
+  summary: string;
+  obligation_or_rate: string | null;
+  source_id: string;
+  access_mechanism: "document_parse" | "manual_import" | "official_api" | "bulk_download";
+  review_status: PolicyReviewStatus;
+  is_illustrative: boolean;
+}
+
+export interface PolicyReviewRequest {
+  review_status: PolicyReviewStatus;
+  reviewer: string;
+  rationale: string;
+}

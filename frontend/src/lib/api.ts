@@ -4,11 +4,15 @@ import type {
   CompareSelection,
   DeduplicationReport,
   EvidenceFinding,
+  ExternalSourceRegistryItem,
+  ExternalSyncRunItem,
   FeasibilityComputeRequest,
   FeasibilityContextResponse,
   FeasibilityScenarioDetail,
   FindingReviewRequest,
   FindingReviewResponse,
+  HsConcordanceItem,
+  HsConcordanceResolution,
   ImportFlowData,
   ManufacturingEvaluationResponse,
   MaterialToMarketChainResponse,
@@ -17,6 +21,10 @@ import type {
   OpportunityDetail,
   OpportunitySummary,
   PinnedEvidence,
+  PolicyAuthority,
+  PolicyInstrumentType,
+  PolicyRegulationItem,
+  PolicyReviewRequest,
   PromoteCandidateResponse,
   RecyclingRouteComparisonResponse,
   ResearchAskResponse,
@@ -24,8 +32,10 @@ import type {
   ResearchNote,
   ScoreScenarioRequest,
   ScoreScenarioResponse,
+  SectorVertical,
   SharedPipelineRunResponse,
   SourceRecord,
+  TradeAnalyticsResponse,
 } from "@/types/domain";
 import type { SystemStatusResponse } from "@/types/system";
 
@@ -343,5 +353,62 @@ export function deleteFeasibilityScenario(
 ): Promise<{ deleted: boolean; scenario_id: string }> {
   return apiDelete<{ deleted: boolean; scenario_id: string }>(
     `/api/v1/feasibility/scenarios/${encodeURIComponent(scenarioId)}`
+  );
+}
+
+
+export function fetchSourceRegistry(domain?: string): Promise<ExternalSourceRegistryItem[]> {
+  const qs = domain ? `?domain=${encodeURIComponent(domain)}` : "";
+  return apiGet<ExternalSourceRegistryItem[]>(`/api/v1/sources/registry${qs}`);
+}
+
+export function fetchSyncRuns(sourceKey?: string, limit = 30): Promise<ExternalSyncRunItem[]> {
+  const params = new URLSearchParams();
+  if (sourceKey) params.set("source_key", sourceKey);
+  params.set("limit", String(limit));
+  return apiGet<ExternalSyncRunItem[]>(`/api/v1/sources/sync-runs?${params.toString()}`);
+}
+
+export function fetchStrategicHsCatalog(
+  sectorVertical?: SectorVertical
+): Promise<HsConcordanceItem[]> {
+  const qs = sectorVertical ? `?sector_vertical=${encodeURIComponent(sectorVertical)}` : "";
+  return apiGet<HsConcordanceItem[]>(`/api/v1/trade/catalog${qs}`);
+}
+
+export function resolveHsConcordance(code: string): Promise<HsConcordanceResolution> {
+  return apiGet<HsConcordanceResolution>(
+    `/api/v1/trade/concordance/${encodeURIComponent(code.trim())}`
+  );
+}
+
+export function fetchTradeAnalytics(
+  sectorVertical?: SectorVertical,
+  includeIllustrative = true
+): Promise<TradeAnalyticsResponse> {
+  const params = new URLSearchParams();
+  if (sectorVertical) params.set("sector_vertical", sectorVertical);
+  params.set("include_illustrative", String(includeIllustrative));
+  return apiGet<TradeAnalyticsResponse>(`/api/v1/trade/analytics?${params.toString()}`);
+}
+
+export function fetchPolicyRegulations(
+  authority?: PolicyAuthority,
+  instrumentType?: PolicyInstrumentType
+): Promise<PolicyRegulationItem[]> {
+  const params = new URLSearchParams();
+  if (authority) params.set("authority", authority);
+  if (instrumentType) params.set("instrument_type", instrumentType);
+  const qs = params.toString();
+  return apiGet<PolicyRegulationItem[]>(`/api/v1/policy/regulations${qs ? `?${qs}` : ""}`);
+}
+
+export function reviewPolicyRegulation(
+  regulationId: string,
+  payload: PolicyReviewRequest
+): Promise<PolicyRegulationItem> {
+  return apiPost<PolicyReviewRequest, PolicyRegulationItem>(
+    `/api/v1/policy/regulations/${encodeURIComponent(regulationId)}/review`,
+    payload
   );
 }

@@ -59,6 +59,10 @@ from app.schemas.domain import (
     OpportunitySummarySchema,
     PinCreateRequest,
     PinnedEvidenceSchema,
+    PolicyParseRequest,
+    PolicyParseResponse,
+    PolicyRegulationSchema,
+    PolicyReviewRequest,
     PromoteCandidateRequest,
     PromoteCandidateResponse,
     RecyclingRouteComparisonResponse,
@@ -96,6 +100,11 @@ from app.services.governance import (
 )
 from app.services.hs_catalog import resolve_hs_concordance
 from app.services.import_flows import build_import_flows
+from app.services.policy_ingestion import (
+    list_policy_regulations,
+    parse_and_ingest_policy_document,
+    review_policy_regulation,
+)
 from app.services.research_canvas import answer_research_question
 from app.services.research_ingestion import sync_research_and_patents
 from app.services.research_store import (
@@ -924,3 +933,58 @@ def post_import_filing_or_patent(
 ) -> FilingImportResponse:
     """Ingest verified BSE/NSE corporate disclosure or manual IPO patent filing."""
     return ingest_manual_patent_or_filing(db=db, payload=payload)
+
+
+@router.get(
+    "/api/v1/policy/regulations",
+    response_model=list[PolicyRegulationSchema],
+    tags=["policy", "external-data"],
+)
+def get_policy_regulations(
+    db: DbSession,
+    authority: str | None = Query(default=None, description="CPCB, MNRE, MHI, CBIC, BIS"),
+    instrument_type: str | None = Query(
+        default=None, description="epr, almm, pli, customs_tariff, qco"
+    ),
+) -> list[PolicyRegulationSchema]:
+    """List structured CPCB, MNRE, MHI, CBIC, and BIS regulations."""
+    return list_policy_regulations(
+        db=db, authority=authority, instrument_type=instrument_type
+    )
+
+
+@router.post(
+    "/api/v1/ingestion/policy/parse",
+    response_model=PolicyParseResponse,
+    status_code=201,
+    tags=["ingestion", "policy", "external-data"],
+)
+def post_parse_policy_document(
+    payload: PolicyParseRequest,
+    db: DbSession,
+) -> PolicyParseResponse:
+    """Parse an official CPCB/MNRE/MHI/CBIC/BIS notification & queue for validation."""
+    return parse_and_ingest_policy_document(db=db, payload=payload)
+
+
+@router.post(
+    "/api/v1/policy/regulations/{regulation_id}/review",
+    response_model=PolicyRegulationSchema,
+    tags=["policy", "governance"],
+)
+def post_review_policy_regulation(
+    regulation_id: str,
+    payload: PolicyReviewRequest,
+    db: DbSession,
+) -> PolicyRegulationSchema:
+    """Record an audited human validation decision on a policy regulation."""
+    try:
+        return review_policy_regulation(
+            db=db,
+            regulation_id=regulation_id,
+            review_status=payload.review_status,
+            reviewer=payload.reviewer,
+            rationale=payload.rationale,
+        )
+    except LookupError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc

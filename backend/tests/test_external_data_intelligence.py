@@ -705,3 +705,143 @@ def test_patent_adapters_and_manual_corporate_filing_import(tmp_path: Path) -> N
     finally:
         app.dependency_overrides.clear()
         engine.dispose()
+
+
+def test_policy_ingestion_parsing_and_review_audit(tmp_path: Path) -> None:
+    """Verify baseline policy seeding, deterministic document parsing, and review audit."""
+    db_file = tmp_path / "policy.db"
+    engine = create_engine(
+        f"sqlite:///{db_file.as_posix()}", connect_args={"check_same_thread": False}
+    )
+    from app.models.entities import Base
+
+    Base.metadata.create_all(bind=engine)
+    session_local = sessionmaker(autocommit=False, autoflush=False, bind=engine)
+
+    def _override_db() -> Generator[object, None, None]:
+        db = session_local()
+        try:
+            yield db
+        finally:
+            db.close()
+
+    app.dependency_overrides[get_db] = _override_db
+    try:
+        with TestClient(app) as client:
+            list_res = client.get("/api/v1/policy/regulations")
+            assert list_res.status_code == 200
+            regs = list_res.json()
+            assert len(regs) >= 6
+            authorities = {item["authority"] for item in regs}
+            assert {"CPCB", "MNRE", "MHI", "CBIC", "BIS"}.issubset(authorities)
+
+            parse_res = client.post(
+                "/api/v1/ingestion/policy/parse",
+                json={
+                    "authority": "CBIC",
+                    "instrument_type": "customs_tariff",
+                    "title": (
+                        "CBIC Notification No. 14/2026-Customs — Cathode Precursor BCD Exemption"
+                    ),
+                    "notification_ref": "Notification No. 14/2026-Customs",
+                    "source_url": (
+                        "https://www.cbic.gov.in/resources/htdocs-cbec/customs/cs-act/"
+                        "notifications/notfns-2026/cs14-2026.pdf"
+                    ),
+                    "effective_date": "2026-11-15",
+                    "document_text": (
+                        "Exempts lithium carbonate (HS 28369100) and LiFePO4 cathode materials "
+                        "(HS 28429090) from Basic Customs Duty BCD 0% effective immediately, "
+                        "subject to BIS IS 16046 verification."
+                    ),
+                    "access_mechanism": "document_parse",
+                },
+            )
+            assert parse_res.status_code == 201
+            parsed = parse_res.json()
+            reg = parsed["regulation"]
+            assert reg["authority"] == "CBIC"
+            assert reg["access_mechanism"] == "document_parse"
+            assert reg["review_status"] == "needs_validation"
+            assert reg["is_illustrative"] is False
+            assert "28369100" in reg["hs_codes"]
+            assert "28429090" in reg["hs_codes"]
+            assert "28369100" in parsed["extracted_hs_codes"]
+            assert any("0%" in rate for rate in parsed["extracted_rates"])
+            assert any("IS 16046" in std for std in parsed["extracted_standards"])
+            assert parsed["content_hash"].startswith("sha256:")
+
+            reg_id = reg["regulation_id"]
+            rev_res = client.post(
+                f"/api/v1/policy/regulations/{reg_id}/review",
+                json={
+                    "review_status": "validated",
+                    "reviewer": "compliance_analyst",
+                    "rationale": "Cross-checked Notification No. 14/2026-Customs gazette PDF.",
+                },
+            )
+            assert rev_res.status_code == 200
+            assert rev_res.json()["review_status"] == "validated"
+    finally:
+        app.dependency_overrides.clear()
+        engine.dispose()
+
+
+def test_postgres_policy_regulation_restart_persistence() -> None:
+    """Verify policy parsing & review persist across fresh PostgreSQL sessions."""
+    settings = get_settings()
+    if not settings.database_url.startswith("postgresql"):
+        pytest.skip("PostgreSQL not configured in settings.database_url")
+
+    factory = create_session_factory(settings.database_url)
+    reg_id: str
+    with factory() as db:
+        from app.schemas.domain import PolicyParseRequest
+        from app.services.policy_ingestion import (
+            parse_and_ingest_policy_document,
+            review_policy_regulation,
+        )
+
+        parsed = parse_and_ingest_policy_document(
+            db,
+            PolicyParseRequest(
+                authority="BIS",
+                instrument_type="qco",
+                title="BIS Quality Control Order — Solar PV Modules Test Check",
+                notification_ref="S.O. 9999(E) Test",
+                source_url="https://www.bis.gov.in/wp-content/uploads/test-qco.pdf",
+                document_text=(
+                    "Mandatory conformity to IS 14286 for crystalline silicon PV modules "
+                    "classified under HS 85414300."
+                ),
+                access_mechanism="document_parse",
+            ),
+        )
+        reg_id = parsed.regulation.regulation_id
+        review_policy_regulation(
+            db,
+            regulation_id=reg_id,
+            review_status="validated",
+            reviewer="pytest_pg_audit",
+            rationale="Verified PostgreSQL persistence across session teardown.",
+        )
+
+    # New session simulates restart
+    with factory() as db2:
+        from app.models.entities import PolicyRegulationORM
+
+        row = db2.get(PolicyRegulationORM, reg_id)
+        assert row is not None
+        assert row.review_status == "validated"
+        assert "85414300" in (row.hs_codes_json or [])
+        db2.execute(
+            text("DELETE FROM audit_events WHERE entity_id = :eid"), {"eid": reg_id}
+        )
+        db2.execute(
+            text(
+                "DELETE FROM external_sync_runs "
+                "WHERE endpoint_or_file = 'https://www.bis.gov.in/wp-content/uploads/test-qco.pdf'"
+            )
+        )
+        db2.delete(row)
+        db2.commit()

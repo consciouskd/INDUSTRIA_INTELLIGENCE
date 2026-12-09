@@ -284,16 +284,33 @@ class FinancialScenarioORM(Base):
     opportunity_id: Mapped[str] = mapped_column(
         String(120), ForeignKey("opportunities.opportunity_id", ondelete="CASCADE"), index=True
     )
+    owner_id: Mapped[str] = mapped_column(
+        String(120), nullable=False, default="default_workspace", index=True
+    )
     scenario_name: Mapped[str] = mapped_column(String(255), nullable=False)
     currency_basis: Mapped[str] = mapped_column(String(64), nullable=False)
     horizon_years: Mapped[int] = mapped_column(Integer, nullable=False, default=10)
+    evaluation_status: Mapped[str] = mapped_column(
+        String(32), nullable=False, default="insufficient_data"
+    )
     sourced_benchmarks_json: Mapped[dict[str, Any]] = mapped_column(JSON, nullable=False)
     user_inputs_json: Mapped[dict[str, Any]] = mapped_column(JSON, nullable=False)
+    inputs_json: Mapped[dict[str, Any]] = mapped_column(JSON, nullable=False, default=dict)
     deterministic_outputs_json: Mapped[dict[str, Any]] = mapped_column(JSON, nullable=False)
+    cashflow_schedule_json: Mapped[list[dict[str, Any]]] = mapped_column(
+        JSON, nullable=False, default=list
+    )
+    sensitivity_json: Mapped[dict[str, Any]] = mapped_column(JSON, nullable=False, default=dict)
     required_measurements_json: Mapped[list[str]] = mapped_column(
         JSON, nullable=False, default=list
     )
     is_illustrative: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, default=utc_now
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, default=utc_now, onupdate=utc_now
+    )
 
 
 class AuditEventORM(Base):

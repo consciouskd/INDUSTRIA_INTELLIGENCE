@@ -36,6 +36,9 @@ from app.schemas.domain import (
     CompareSelectionResponse,
     DeduplicationReportSchema,
     EvidenceFindingSchema,
+    FeasibilityComputeRequest,
+    FeasibilityContextResponse,
+    FeasibilityScenarioDetailSchema,
     FindingReviewRequest,
     FindingReviewResponse,
     ImportFlowResponse,
@@ -66,6 +69,13 @@ from app.schemas.domain import (
 )
 from app.schemas.health import SystemStatusResponse
 from app.services.deduplication import detect_workspace_duplicates
+from app.services.feasibility import (
+    delete_feasibility_scenario,
+    evaluate_and_save_feasibility,
+    get_feasibility_context,
+    get_feasibility_scenario,
+    list_feasibility_scenarios,
+)
 from app.services.governance import (
     ApprovalGateBlockedError,
     review_finding_in_db,
@@ -687,3 +697,88 @@ def list_agent_runs(
 ) -> list[AgentRunRecordSchema]:
     """List persisted runtime agent executions for Agent Observatory."""
     return load_agent_runs_from_db(db=db, agent_id=agent_id)
+
+
+@router.get(
+    "/api/v1/feasibility/context/{opportunity_id}",
+    response_model=FeasibilityContextResponse,
+    tags=["feasibility"],
+)
+def get_opportunity_feasibility_context(
+    opportunity_id: str,
+    db: DbSession,
+    owner_id: WorkspaceOwner,
+) -> FeasibilityContextResponse:
+    """Return sourced Agent 1/2/3 benchmarks, cluster presets, and saved scenarios."""
+    try:
+        return get_feasibility_context(db=db, opportunity_id=opportunity_id, owner_id=owner_id)
+    except LookupError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+
+@router.post(
+    "/api/v1/feasibility/evaluate",
+    response_model=FeasibilityScenarioDetailSchema,
+    tags=["feasibility"],
+)
+def post_evaluate_feasibility(
+    payload: FeasibilityComputeRequest,
+    db: DbSession,
+    owner_id: WorkspaceOwner,
+) -> FeasibilityScenarioDetailSchema:
+    """Deterministically evaluate INR Feasibility Lab assumptions and optionally persist."""
+    try:
+        return evaluate_and_save_feasibility(db=db, payload=payload, owner_id=owner_id)
+    except LookupError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+
+@router.get(
+    "/api/v1/feasibility/scenarios",
+    response_model=list[FeasibilityScenarioDetailSchema],
+    tags=["feasibility"],
+)
+def get_feasibility_scenarios(
+    db: DbSession,
+    owner_id: WorkspaceOwner,
+    opportunity_id: str | None = Query(default=None, description="Optional opportunity filter"),
+) -> list[FeasibilityScenarioDetailSchema]:
+    """List saved Feasibility Lab scenarios for the workspace."""
+    return list_feasibility_scenarios(
+        db=db, opportunity_id=opportunity_id, owner_id=owner_id
+    )
+
+
+@router.get(
+    "/api/v1/feasibility/scenarios/{scenario_id}",
+    response_model=FeasibilityScenarioDetailSchema,
+    tags=["feasibility"],
+)
+def get_single_feasibility_scenario(
+    scenario_id: str,
+    db: DbSession,
+    owner_id: WorkspaceOwner,
+) -> FeasibilityScenarioDetailSchema:
+    """Retrieve a single persisted Feasibility Lab scenario by ID."""
+    try:
+        return get_feasibility_scenario(db=db, scenario_id=scenario_id, owner_id=owner_id)
+    except LookupError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+
+@router.delete(
+    "/api/v1/feasibility/scenarios/{scenario_id}",
+    tags=["feasibility"],
+)
+def remove_feasibility_scenario(
+    scenario_id: str,
+    db: DbSession,
+    owner_id: WorkspaceOwner,
+) -> dict[str, str | bool]:
+    """Delete a user-created saved scenario (seeded baselines stay read-only)."""
+    try:
+        return delete_feasibility_scenario(db=db, scenario_id=scenario_id, owner_id=owner_id)
+    except LookupError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc

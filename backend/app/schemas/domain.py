@@ -832,3 +832,199 @@ class ScoreScenarioResponse(BaseModel):
     simulated_score: OpportunityScoreSchema
     delta_attractiveness: float | None = None
     baseline_mutated: bool = False
+
+
+ClusterPresetId = Literal["custom", "gidc_gujarat", "midc_maharashtra", "sipcot_tamil_nadu"]
+PowerSourceType = Literal["grid_industrial", "re_open_access"]
+
+
+class FeasibilityAssumptionsInput(BaseModel):
+    """User-defined Feasibility Lab assumptions; missing core economics stay None."""
+
+    currency_basis: str = Field(default="Constant FY26 INR", max_length=64)
+    horizon_years: int = Field(default=10, ge=3, le=20)
+    usd_inr_rate: float | None = Field(default=None, gt=0.0)
+
+    annual_feedstock_capacity_tpa: float | None = Field(default=None, gt=0.0)
+    year1_utilization_pct: float = Field(default=60.0, gt=0.0, le=100.0)
+    year2_utilization_pct: float = Field(default=80.0, gt=0.0, le=100.0)
+    year3_plus_utilization_pct: float = Field(default=90.0, gt=0.0, le=100.0)
+
+    recovery_yield_pct: float | None = Field(default=None, gt=0.0, le=100.0)
+    product_purity_pct: float | None = Field(default=None, gt=0.0, le=100.0)
+    selling_price_inr_per_tonne: float | None = Field(default=None, gt=0.0)
+    selling_price_usd_per_tonne: float | None = Field(default=None, gt=0.0)
+
+    capex_inr_crore: float | None = Field(default=None, gt=0.0)
+    cluster_preset: ClusterPresetId = "custom"
+    land_lease_inr_lakh_per_year: float | None = Field(default=None, ge=0.0)
+    feedstock_cost_inr_per_tonne: float | None = Field(default=None, ge=0.0)
+    reagent_cost_inr_per_tonne: float | None = Field(default=None, ge=0.0)
+    power_source: PowerSourceType = "grid_industrial"
+    power_kwh_per_tonne: float | None = Field(default=None, ge=0.0)
+    power_tariff_inr_per_kwh: float | None = Field(default=None, ge=0.0)
+    logistics_inr_per_tonne: float | None = Field(default=None, ge=0.0)
+    fixed_om_inr_crore_per_year: float | None = Field(default=None, ge=0.0)
+
+    corporate_tax_rate_pct: float = Field(default=25.17, ge=0.0, le=50.0)
+    depreciation_years: int = Field(default=10, ge=3, le=20)
+    receivable_days: float = Field(default=45.0, ge=0.0, le=180.0)
+    inventory_days: float = Field(default=30.0, ge=0.0, le=180.0)
+    payable_days: float = Field(default=30.0, ge=0.0, le=180.0)
+    gst_itc_lag_days: float = Field(default=45.0, ge=0.0, le=180.0)
+    gst_rate_pct: float = Field(default=18.0, ge=0.0, le=28.0)
+    wacc_pct: float = Field(default=12.0, gt=0.0, le=35.0)
+
+
+class YearlyCashFlowRow(BaseModel):
+    """Single annual row of the 10-year constant-INR FCFF project schedule."""
+
+    year: int
+    utilization_pct: float
+    feedstock_tonnes: float
+    recovered_output_tonnes: float
+    revenue_inr_crore: float
+    variable_opex_inr_crore: float
+    fixed_opex_inr_crore: float
+    ebitda_inr_crore: float
+    depreciation_inr_crore: float
+    ebit_inr_crore: float
+    tax_inr_crore: float
+    working_capital_level_inr_crore: float
+    delta_working_capital_inr_crore: float
+    capex_outflow_inr_crore: float
+    free_cash_flow_inr_crore: float
+    cumulative_fcf_inr_crore: float
+    discounted_fcf_inr_crore: float
+    cumulative_discounted_fcf_inr_crore: float
+
+
+class UnitEconomicsSteadyStateSchema(BaseModel):
+    """Year-3+ steady-state INR unit economics."""
+
+    steady_state_year: int
+    annual_feedstock_tonnes: float
+    annual_recovered_tonnes: float
+    effective_selling_price_inr_per_tonne: float
+    revenue_inr_crore: float
+    feedstock_opex_inr_crore: float
+    reagent_opex_inr_crore: float
+    power_opex_inr_crore: float
+    logistics_opex_inr_crore: float
+    fixed_om_and_lease_inr_crore: float
+    total_opex_inr_crore: float
+    cost_per_recovered_tonne_inr: float
+    ebitda_inr_crore: float
+    gross_margin_pct: float
+    ebitda_margin_pct: float
+    gst_working_capital_tieup_inr_crore: float
+
+
+class BreakEvenResultSchema(BaseModel):
+    """Analytical steady-state contribution and EBITDA break-even metrics."""
+
+    status: Literal["achievable", "unachievable_negative_contribution", "insufficient_data"]
+    contribution_margin_inr_per_feedstock_tonne: float | None = None
+    break_even_annual_feedstock_tonnes: float | None = None
+    break_even_annual_output_tonnes: float | None = None
+    break_even_utilization_pct: float | None = None
+    note: str
+
+
+class TornadoBarSchema(BaseModel):
+    """One-at-a-time sensitivity bar sorted by NPV swing."""
+
+    parameter_key: str
+    parameter_label: str
+    base_value_display: str
+    swing_pct: float
+    low_input_npv_inr_crore: float
+    high_input_npv_inr_crore: float
+    low_case_irr_pct: float | None = None
+    high_case_irr_pct: float | None = None
+    npv_spread_inr_crore: float
+
+
+class IrrComputationSchema(BaseModel):
+    """Explicit post-tax IRR result diagnosing missing or multiple sign-change roots."""
+
+    irr_pct: float | None = None
+    status: Literal[
+        "unique_solution",
+        "multiple_sign_changes_ambiguous",
+        "no_real_root",
+        "insufficient_data",
+    ]
+    sign_changes_count: int = 0
+    note: str
+
+
+class FeasibilityComputeRequest(BaseModel):
+    """Request to compute (and optionally save) an INR Feasibility Lab scenario."""
+
+    opportunity_id: str
+    scenario_name: str = Field(default="Analyst Working Case", min_length=2, max_length=255)
+    save_scenario: bool = False
+    assumptions: FeasibilityAssumptionsInput
+
+
+class FeasibilityScenarioDetailSchema(BaseModel):
+    """Computed or persisted Phase 4 Feasibility Lab scenario payload."""
+
+    scenario_id: str | None = None
+    opportunity_id: str
+    scenario_name: str
+    evaluation_status: Literal["evaluated", "insufficient_data"]
+    currency_basis: str
+    horizon_years: int
+    sourced_benchmarks: FinancialLayerMetrics
+    assumptions: FeasibilityAssumptionsInput
+    deterministic_outputs: FinancialLayerMetrics
+    irr_detail: IrrComputationSchema
+    npv_inr_crore: float | None = None
+    payback_years: float | None = None
+    discounted_payback_years: float | None = None
+    steady_state_unit_economics: UnitEconomicsSteadyStateSchema | None = None
+    break_even: BreakEvenResultSchema
+    cashflow_schedule: list[YearlyCashFlowRow] = Field(default_factory=list)
+    tornado_sensitivity: list[TornadoBarSchema] = Field(default_factory=list)
+    required_measurements: list[str] = Field(default_factory=list)
+    disclosure_notes: list[str] = Field(default_factory=list)
+    saved: bool = False
+    is_illustrative: bool = True
+    created_at: datetime | None = None
+    updated_at: datetime | None = None
+
+
+class ClusterBenchmarkPresetSchema(BaseModel):
+    """Explicitly labeled Indian industrial cluster assumption preset (never a project quote)."""
+
+    preset_id: ClusterPresetId
+    label: str
+    state: str
+    grid_tariff_inr_per_kwh: float
+    re_open_access_tariff_inr_per_kwh: float
+    typical_land_lease_inr_lakh_per_year: float
+    disclosure_note: str
+
+
+class SourcedContextNoteSchema(BaseModel):
+    """Traceable sourced signal surfaced to Feasibility Lab from Agents 1, 2, or 3."""
+
+    source_domain: Literal["trade", "recycling_route", "manufacturing_route", "finding"]
+    reference_id: str
+    title: str
+    metric_summary: str
+    source_id: str | None = None
+    is_illustrative: bool = True
+
+
+class FeasibilityContextResponse(BaseModel):
+    """Hydrated context for Feasibility Lab separating sourced evidence from user scenarios."""
+
+    opportunity: OpportunitySummarySchema
+    sourced_benchmarks: FinancialLayerMetrics
+    sourced_signals: list[SourcedContextNoteSchema] = Field(default_factory=list)
+    required_measurements: list[str] = Field(default_factory=list)
+    cluster_presets: list[ClusterBenchmarkPresetSchema] = Field(default_factory=list)
+    saved_scenarios: list[FeasibilityScenarioDetailSchema] = Field(default_factory=list)

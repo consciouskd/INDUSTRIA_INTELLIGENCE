@@ -1,119 +1,107 @@
-# INDUSTRIA INTELLIGENCE — Agent 6 Readiness Assessment & Architecture Plan
+# INDUSTRIA INTELLIGENCE — Agent 6 Readiness Assessment & Architecture Plan (Revised)
 ## Critical Minerals & Materials Intelligence (India 2035 Horizon)
 
-**Status:** Planning & Readiness Assessment Only (No implementation started)  
+**Status:** Pre-Implementation Planning Only (No implementation started; no new agents or duplicate ingestion pipelines)  
 **Canonical Alignment:** `INDUSTRIA_INTELLIGENCE_PROJECT_INSTRUCTIONS.md` v1.1 · ADRs 0001–0005 · Milestone 4.6 Acceptance (`1a920fe`)
 
 ---
 
-## 1. Executive Assessment & Overlaps with Agents 1, 2, 3, and 9
+## 1. Executive Assessment & Agent Boundaries (No Duplication)
 
-Agents 1, 2, and 3 currently connect **downstream cell/glass imports (`Agent 1`) -> end-of-life recycling (`Agent 2`) -> domestic cathode/cell manufacturing (`Agent 3`)** via `CanonicalEntityORM`, `ProcessRouteORM`, `MaterialMarketLinkORM`, and `EvidenceFindingORM`. **Missing today is the primary & midstream upstream layer**: India's domestic mineral geology/production, overseas supply concentration (ore/concentrate vs. refined chemical), and midstream refining bottlenecks that govern raw-material security for Agent 3 and virgin-vs-recycled parity for Agent 2.
+Agents 1, 2, and 3 connect **downstream imports (`Agent 1`) -> secondary recycling (`Agent 2`) -> domestic manufacturing (`Agent 3`)** via `CanonicalEntityORM`, `ProcessRouteORM`, `MaterialMarketLinkORM`, and `EvidenceFindingORM`. **Agent 6 (`backend/app/agents/critical_minerals.py`)** fills the upstream primary & midstream refining layer without duplicating existing infrastructure:
 
-### Agent Boundary & Overlap Matrix
-
-| Agent | Owns | Agent 6 Consumes / Connects | Boundary Rule (No Duplication) |
+| Agent | Owns | Agent 6 Consumes / Connects | Boundary Rule |
 |---|---|---|---|
-| **Agent 1 (Import Intelligence)** | HS trade flows, China dependency, HHI, CAGR, mirror gaps (`TradeObservationORM`) | Upstream ore/concentrate & refined chemical trade exposure per mineral | Agent 6 **never** duplicates UN Comtrade/Tradestat ingestion; it queries `trade_observations` & `trade_analytics`. |
-| **Agent 2 (Advanced Recycling)** | Secondary recovery from black mass, solar PV, e-waste (`ProcessRouteORM` category=`recycling`) | Compares primary refined mineral cost/supply risk vs. secondary recovered `Li2CO3`, `Ni`, `Co`, `Graphite`, `Cu`, `REE` | Agent 6 models **primary extraction & refining**; Agent 2 models **secondary circular recovery**. |
-| **Agent 3 (Manufacturing Opportunity)** | Downstream cell/cathode/magnet/wafer manufacturing (`ProcessRouteORM` category=`manufacturing`) | Supplies primary feedstock availability, FEOC/geographic concentration risk, and domestic refining gates | Agent 6 supplies `feeds_material` / `supplies_manufacturing` context; Agent 3 owns downstream product economics. |
-| **Agent 9 (Policy & Regulatory)** | Statutory compliance, CBIC tariffs, BIS QCOs, EPR (`PolicyRegulationORM`) | Consumes NCMM (National Critical Mineral Mission), MMDR Act royalties/auctions, KABIL MoUs, BCD exemptions | Policy documents stay in `policy_regulations` via `policy_ingestion.py` (`needs_validation` gate). |
+| **Agent 1 (Import Intelligence)** | UN Comtrade / Tradestat / DGCI&S ingestion, HHI, CAGR, mirror gaps (`TradeObservationORM`) | Upstream ore/concentrate & refined chemical trade exposure | Agent 6 queries `trade_observations` & `trade_analytics`; never builds a separate trade fetcher. |
+| **Agent 2 (Advanced Recycling)** | Secondary recovery from EoL black mass, PV, e-waste (`ProcessRouteORM` category=`recycling`) | Benchmarks primary refined supply risk vs. secondary recovery | Agent 6 models **primary extraction & refining**; Agent 2 models **circular secondary recovery**. |
+| **Agent 3 (Manufacturing Opportunity)** | Downstream cell/cathode/magnet/wafer manufacturing (`ProcessRouteORM` category=`manufacturing`) | Supplies mineral availability, geographic concentration, and purity qualification gates | Agent 6 supplies upstream `feeds_material` / `supplies_manufacturing` context; Agent 3 owns product economics. |
+| **Agent 9 (Policy & Regulatory)** | Statutory notifications, tariffs, QCOs, EPR (`PolicyRegulationORM`) | Consumes NCMM, MMDR Act auctions, BCD exemptions, DAE atomic mineral restrictions | Policy ingestion stays in `policy_ingestion.py` (`needs_validation` gate). |
 
 ---
 
-## 2. Agent 6 Architecture Plan (Modular Monolith)
+## 2. Validated Indian ITC-HS 8-Digit Schedule & Concordance Matrix
 
-Agent 6 (`backend/app/agents/critical_minerals.py`, `AGENT_ID = "critical_minerals"`) reuses the existing SQLAlchemy + Pydantic + FastAPI monolith without introducing new entity tables or separate ingestion pipelines:
+> **Critical Rule:** An HS code does **not** uniquely identify a single mineral when a tariff heading is a basket (`"Other"`), multi-metal grouping, or regulated mineral category. Basket codes must carry an explicit `specificity_flag` (`mineral_specific` | `multi_metal_basket` | `residual_other` | `restricted_atomic`) and **must never** be attributed 100% to a single mineral without partner/bill-of-entry corroboration.
 
-1. **Deterministic Supply & Concentration Engine:** Joins `hs_concordance_catalog` + `trade_observations` (Agent 1) with ingested domestic production/reserve findings and global supply concentration (USGS/IEA) to compute import-to-refining dependency and supply-risk flags.
-2. **Upstream-to-Downstream Material Graph Integration:** Emits `MaterialMarketLinkORM` edges (`corridor_id="corridor_critical_minerals"`, alongside `corridor_li_ion_lfp`) linking `hs_code` -> `material` (ore/concentrate -> intermediate -> battery/magnet-grade chemical) -> `process_route` (refining/beneficiation) -> `product` (Agent 3 CAM/NdFeB/polysilicon) -> `facility_cluster` (Indian mineral belts & overseas partnerships).
-3. **Strict Uncertainty Discipline:** Where Indian commercial reserves, grade, or refining capacity are unverified or exploration-stage (e.g., G3/G4 reconnaissance vs. proved reserves), store `claim_type="estimate"` or `"official_statistic"`, keep unmeasured CAPEX/OPEX/recovery yields `unknown`, and gate unverified opportunities at `insufficient_evidence`.
+### A. Existing Catalog Codes Relevant to Agent 6 (17 of 29 current codes — Verified `LIVE_PARTIAL` `CY2022–24`)
 
----
+- **Li-ion & Graphite (5):** `28369100` (Lithium carbonates, `kg`), `28252000` (Lithium oxide/hydroxide, `kg`), `28429090` (Other salts of inorganic acids — **residual basket** covering LFP/pCAM salts, `kg`), `25041090` (Natural graphite other than in powder/flakes? *verify ITC-HS split vs `25041010` powder/flakes*, `kg`), `38011000` (Artificial graphite, `kg`).
+- **Critical Minerals (4):** `28220010` (Cobalt oxides & hydroxides, `kg`), `28254000` (Nickel oxides & hydroxides, `kg`), `28273990` (Other chlorides — **residual multi-metal basket**, `kg`), `75012000` (Nickel oxide sinters & other intermediate products of nickel metallurgy, `kg`).
+- **Cu / Al / Ag / REE (7):** `28053000` (Rare-earth metals, Sc & Y, whether or not intermixed/interalloyed, `kg`), `28469090` (Compounds of REE/Y/Sc excl. cerium — **multi-REE basket**, `kg`), `85051190` (Permanent magnets of metal excl. ferrite/specific — **multi-alloy basket**, `kg`), `74031100` (Refined copper cathodes, `kg`), `74040012` (Copper waste & scrap, `kg`), `76011010` (Unwrought aluminium not alloyed, `kg`), `71069100` (Unwrought silver, `kg`).
+- **Solar Silicon (1):** `28046100` (Silicon containing `>= 99.99%` by weight of silicon, `kg`).
 
-## 3. HS-Code Coverage Matrix (Existing vs. Required Additions)
+### B. Proposed New Upstream & Midstream ITC-HS Additions (Validated Descriptions, Units & Caveats)
 
-### A. Existing Catalog Codes Relevant to Agent 6 (17 of 29 current codes)
-
-| Vertical | Existing HS 2022 Codes | Role in Agent 6 | Current PG Status |
-|---|---|---|---|
-| `li_ion_battery` (5) | `28369100` (Li2CO3), `28252000` (LiOH), `28429090` (LFP/pCAM salts), `25041090` (Natural Graphite), `38011000` (Artificial Graphite) | Midstream battery-grade salts & anode precursors | `LIVE_PARTIAL` (Comtrade `CY2022–24` annual) |
-| `critical_minerals` (4) | `28220010` (Cobalt oxides/hydroxides), `28254000` (Nickel oxides/hydroxides), `28273990` (Metal chlorides), `75012000` (Nickel oxide sinters / MHP) | Co & Ni refining intermediates | `LIVE_PARTIAL` (Comtrade `CY2022–24` annual) |
-| `copper_alu_silver_ree` (7) | `28053000` (REE metals/Sc/Y), `28469090` (REE compounds excl. Ce), `85051190` (NdFeB magnets), `74031100` (Cu cathodes), `74040012` (Cu scrap), `76011010` (Al unwrought), `71069100` (Ag unwrought) | REE, permanent magnets, Cu/Al/Ag midstream | `LIVE_PARTIAL` (Comtrade `CY2022–24` annual) |
-| `solar_pv` (1) | `28046100` (High-purity Silicon `>=99.99%`) | Solar/semiconductor silicon feedstock | `LIVE_PARTIAL` (Comtrade `CY2022–24` annual) |
-
-### B. Proposed New Upstream & Strategic HS Codes to Add to `hs_catalog.py`
-
-| Proposed HS 2022 | Commodity | Mineral / Material | Strategic Gap Filled | Concordance (`2017->2022`) |
-|---|---|---|---|---|
-| `25309099` / `26179000` | Spodumene / Lithium ores & concentrates (and petalite/lepidolite under `2530.90`) | **Lithium** | Distinguishes raw ore imports for domestic conversion from refined `283691`/`282520` imports | `one_to_one` (note `2530.90` basket caveat) |
-| `26050000` | Cobalt ores & concentrates | **Cobalt** | Upstream feedstock for domestic cobalt sulphate refining (`28220010`) | `one_to_one` |
-| `26040000` | Nickel ores & concentrates | **Nickel** | Upstream ore vs. `75012000` MHP/matte intermediates | `one_to_one` |
-| `81052000` | Cobalt mattes, unwrought cobalt & powders | **Cobalt** | Refined metal/intermediate for superalloys & cathode | `one_to_one` |
-| `75021000` | Unwrought nickel (not alloyed) | **Nickel** | Class-1 nickel metal import dependence | `one_to_one` |
-| `26030000` | Copper ores & concentrates | **Copper** | Captures India's huge copper concentrate deficit feeding domestic smelters (`74031100`) | `one_to_one` |
-| `26122000` / `26179000` | Monazite / Thorium & Rare Earth concentrates | **Rare Earths** | Upstream monazite/REE feedstock for IREL separation | `one_to_one` |
-| `28461000` | Cerium compounds | **Rare Earths** | Complements `28469090` (non-cerium REE oxides) for polishing/catalysts | `one_to_one` |
-| `28046900` | Metallurgical-grade Silicon (`<99.99%`) | **Silicon** | Upstream MG-Si input for `28046100` polysilicon & Al-Si alloys | `one_to_one` |
-| `26110000` / `81011000` | Tungsten ores/concentrates & powders | **Tungsten** | Defence, tooling, and semiconductor target critical mineral | `one_to_one` |
-| `81129200` | Unwrought Gallium, Germanium, Indium, Vanadium | **Ga / Ge / In / V** | Semiconductor, PV, and VRFB strategic minor metals (track HS 2022 splits carefully) | `split_from_prior` (`811292` note) |
-
----
-
-## 4. Proposed Data-Source Registry Additions & Classifications
-
-| Source / Authority | Proposed `source_key` | Domain Coverage | Access Mechanism | Classification | Licensing & Constraints |
+| ITC-HS 8 | Exact Indian ITC-HS Description | Standard UQC | Target Mineral(s) | Specificity & Regulatory Caveat | Concordance (`2012->2017->2022`) |
 |---|---|---|---|---|---|
-| **Indian Bureau of Mines (IBM) — Indian Minerals Yearbook** | `src-reg-ibm-myb` | Domestic mineral production, state-wise reserves/resources (NMI), exports/imports | `document_parse` (annual PDF tables) | `IMPORT_BASED` | `open_public` GoI publication; PDF tables only, ~12–18 month lag |
-| **Geological Survey of India (GSI) — OCBIS / Baseline Surveys** | `src-reg-gsi-minerals` | G1–G4 exploration blocks, Reasi Li, REE/graphite/PGE belts | `document_parse` / `manual_import` | `IMPORT_BASED` | `restricted_portal` (portal requires registration); never bypass auth |
-| **Ministry of Mines / NCMM & KABIL** | `src-reg-minmines-ncmm` | Critical Minerals List (30 minerals), auctioned blocks, KABIL overseas MoUs (Argentina/Australia) | `document_parse` | `IMPORT_BASED` | `open_public` PIB/gazette notices; requires `needs_validation` gate |
-| **USGS Mineral Commodity Summaries (MCS)** | `src-reg-usgs-mcs` | Global mine production, global reserves, HHI by country, global price benchmarks | `official_download` (annual CSV/JSON data release on ScienceBase) | `LIVE` (annual bulk CSV) | `open_public` (US Federal public domain); annual cadence |
-| **IEA Critical Minerals Data Explorer** | `src-reg-iea-critmin` | Global refining/processing shares, EV/PV mineral demand scenarios | `official_download` / `manual_import` | `IMPORT_BASED` | `open_public` (CC BY 4.0) with attribution |
-| **UN Comtrade & Tradestat / DGCI&S** | *(Reuse existing `src-reg-un-comtrade`, `src-reg-tradestat`, `src-reg-dgcis`)* | Bilateral HS flows, unit values, mirror trade | `official_api` / `manual_import` | `LIVE` (Preview) / `IMPORT_BASED` | Existing rate limits & restrictions apply |
-| **Listed Miner / Refiner Filings (IREL, Vedanta, Hindalco, NMDC, HCL)** | *(Reuse `src-reg-bse-nse`)* | Domestic smelting/refining capacity, announced CAPEX, commissioning dates | `manual_import` (`company_claim`) | `IMPORT_BASED` | `open_public` exchange PDFs |
+| `26030000` | Copper ores and concentrates | `kg` / `TNE` | **Copper** | `mineral_specific` (concentrate bulk) | `one_to_one` (`260300`) |
+| `26040000` | Nickel ores and concentrates | `kg` / `TNE` | **Nickel** | `mineral_specific` | `one_to_one` (`260400`) |
+| `26050000` | Cobalt ores and concentrates | `kg` / `TNE` | **Cobalt** | `mineral_specific` | `one_to_one` (`260500`) |
+| `26110000` | Tungsten ores and concentrates | `kg` / `TNE` | **Tungsten** | `mineral_specific` | `one_to_one` (`261100`) |
+| `75021000` | Nickel, not alloyed (Unwrought nickel) | `kg` | **Nickel (Class 1)** | `mineral_specific` | `one_to_one` (`750210`) |
+| `81052000` | Cobalt mattes and other intermediate products of cobalt metallurgy; unwrought cobalt; powders | `kg` | **Cobalt** | `mineral_specific` (covers both matte & metal powder) | `one_to_one` (`810520`) |
+| `28461000` | Cerium compounds | `kg` | **Cerium (REE)** | `mineral_specific` (complements `28469090`) | `one_to_one` (`284610`) |
+| `28046900` | Silicon: Other (`< 99.99%` by weight of silicon) | `kg` | **Silicon (MG-Si)** | `mineral_specific` (metallurgical grade) | `one_to_one` (`280469`) |
+| `26122000` | Uranium or thorium ores and concentrates — Thorium ores and concentrates | `kg` / `TNE` | **Thorium / Monazite** | **`restricted_atomic`**: Regulated prescribed substance under India's Atomic Energy Act / DAE; do not model as open commercial trade | `one_to_one` (`261220`) |
+| `25309099` | Mineral substances n.e.s. or included — Other: Other: Other | `kg` / `TNE` | Spodumene / Petalite *(partial)* | **`residual_other`**: Broad basket containing non-lithium minerals; **cannot** measure India lithium ore imports directly without customs manifest detail | `one_to_one` (`253090`) |
+| `26179000` | Other ores and concentrates — Other | `kg` / `TNE` | Ta/Nb/V/REE ores *(partial)* | **`residual_other`**: Multi-mineral residual basket; flag as proxy only | `one_to_one` (`261790`) |
+| `81129200` | Beryllium, chromium, hafnium, rhenium, thallium, cadmium, germanium, vanadium, gallium, indium and niobium (columbium) — Other: Unwrought; waste & scrap; powders | `kg` | **Be, Cr, Hf, Re, Tl, Cd, Ge, V, Ga, In, Nb** | **`multi_metal_basket` (11 metals)**: Never attribute total USD/kg to a single metal; track WCO HS 2022 splits (`8112.61` Cd, etc.) vs. Indian ITC-HS residual | `split_from_prior` (`811292`) |
 
 ---
 
-## 5. Canonical Graph Entity & Relationship Requirements
+## 3. Mineral Classification & 7-Tier Data-Confidence Framework
 
-Reuse existing `CanonicalEntityORM` (`entity_type`), `EntityAliasORM`, and `MaterialMarketLinkORM` (`relationship_type`) — **no new entity types required**:
+### A. UNFC 3-Axis Rules (Strict Adherence)
+UNFC evaluates deposits across **three independent axes** — **E** (Economic/Social Viability: `E1–E3`), **F** (Feasibility/Project Status: `F1–F4`), and **G** (Geological Assessment: `G1–G4`):
+- **`G1` (Detailed Exploration), `G2` (General Exploration), `G3` (Prospecting), `G4` (Reconnaissance)** measure **geological knowledge/confidence ONLY**.
+- **`G1` or `G2` MUST NOT be equated with proved or mineable reserves.** Economically recoverable **Reserves** exist **only** when **both `E1` and `F1`** are also satisfied:
+  - **Proved Mineral Reserve (`UNFC 111`):** `E1 + F1 + G1`
+  - **Probable Mineral Reserve (`UNFC 121` / `122`):** `E1 + F1 + G2` (or `E1 + F2 + G1`)
+  - **Mineral Resources (`211`, `221/222`, `331–334`):** Potentially/intrinsically economic or reconnaissance quantities kept strictly separate from reserves.
+- Every stored mineral metric must record: `reporting_standard` (`UNFC-2004` | `USGS-MCS` | `JORC` | `NI-43-101`), `unfc_code` (if applicable), `source_id`, and `reporting_date`.
 
-- **`hs_code`:** One canonical node per strategic upstream/midstream HS code (e.g., `ent-hs-26030000`, `ent-hs-28053000`, `ent-hs-25041090`), aliased across HS 2012/2017/2022 revisions.
-- **`material`:** Chemical/mineral stage nodes (e.g., `Spodumene Concentrate`, `Refined Li2CO3`, `Cobalt Sulphate`, `Battery-Grade Spherical Graphite`, `Separated NdPr Oxide`), with `EntityAliasORM` mapping CAS numbers, mineral formulas, and trade synonyms.
-- **`process_route`:** Refining/beneficiation steps (`ProcessRouteORM` with `agent_id="critical_minerals"`, `route_category="refining"` or `"extraction"`, explicit `trl_level`, `scale_tier`, mass balance, and `unknown` CAPEX/OPEX where unsourced).
-- **`facility_cluster`:** Grounded Indian mineral/refining clusters (e.g., `Odisha Alumina/Nickel Belt`, `Singhbhum Copper Belt`, `Chavara/Odisha Monazite-REE Belt`, `Gujarat/Andhra Refining Port Clusters`) with verified state/district coordinates only when sourced.
-- **`policy_instrument`:** NCMM, MMDR Critical Mineral Auctions, BCD Critical Mineral Exemptions, KABIL bilateral agreements.
-- **Link Lineage (`MaterialMarketLinkORM`):** `hs_code` / `facility_cluster` --(`supplies_manufacturing` / `processed_by`)--> `process_route` --(`recovers_material` / `substitutes_import`)--> `material` --(`supplies_manufacturing`)--> Agent 3 `product`.
+### B. 7-Tier Data-Confidence Framework
 
----
-
-## 6. Evidence & Validation Requirements
-
-1. **Reserve vs. Resource Separation:** Never equate UNFC **G4/G3 reconnaissance resources** (e.g., early-stage lithium finds) with proved **G1/G2 mineable reserves**; store exploration stage in `EvidenceFindingORM.limitations` and `claim_type="official_statistic"` vs `"estimate"`.
-2. **Purity & Spec Qualification Gates:** Metallurgical/technical-grade intermediates (e.g., `99%` technical Li2CO3, `98%` flake graphite) must not be assumed battery/magnet-grade (`99.5%+` / `99.95%` SPG) without an explicit refining `process_route` node.
-3. **Mandatory Audit & Provenance:** Every IBM, USGS, GSI, and company claim must preserve `source_url`, `publication_date`, `retrieved_at`, `content_hash`, and enter as `needs_validation` (`is_illustrative=False` for real ingested records; `[DEMO]` prefix + `is_illustrative=True` for any illustrative placeholder).
-4. **Evidence-Gated Scoring:** Reuse existing 9-dimension `scoring.py` (`insufficient_evidence` lock when `>=2` core or `>=3` total dimensions lack sourced data).
-
----
-
-## 7. API & UI Integration Plan (No New Standalone UI Needed Initially)
-
-- **Backend Routes (extending `backend/app/api/routes.py` cleanly):**
-  - `POST /api/v1/agents/critical-minerals/run` — Execute Agent 6 supply & concentration analysis over PostgreSQL trade + mineral findings.
-  - `GET /api/v1/minerals/matrix` — Return per-mineral supply balance (domestic production/reserves if sourced, net imports, China/top-3 concentration, USGS global HHI, refining gap, policy levers).
-  - `POST /api/v1/ingestion/minerals/usgs-sync` — Download/parse annual USGS MCS public CSVs into `source_records` + `evidence_findings` + `external_sync_runs`.
-- **Frontend Views (reuse existing tabs):**
-  - `/imports`: Display newly added upstream ore/concentrate HS codes in the existing Strategic Corridor Analytics & HS dropdown.
-  - `/journey`: Add `"Critical Minerals -> Refining -> CAM/Magnets"` corridor selector alongside `corridor_li_ion_lfp`.
-  - `/observatory`: Surface Agent 6 `critical_minerals` findings, `src-reg-usgs-mcs` / `src-reg-ibm-myb` in External Source Governance Registry, and `needs_validation` review workflow.
-  - `/opportunities` & `/feasibility`: Route candidate refining opportunities (e.g., `Spherical Purified Graphite`, `LFP Precursor`, `NdPr Oxide Separation`) through existing `governance.py` and `feasibility.py` without modifying scoring weights or DCF formulas.
+| Tier | Stage | Allowed `claim_type` | Provenance & Gate Rule |
+|---:|---|---|---|
+| **1** | **Geological Occurrence** | `research_result` / `official_statistic` | Academic/GSI occurrence note; **zero commercial weight**, cannot support Feasibility Lab. |
+| **2** | **Exploration-Stage Resource (`G4` / `G3`)** | `official_statistic` / `estimate` | Reconnaissance/prospecting tonnage; **gated** (`insufficient_evidence` for mining CAPEX). |
+| **3** | **Measured / Indicated / Inferred Resource (`G1` / `G2` / `G3` without `E1+F1`)** | `official_statistic` / `estimate` | Recorded strictly as **Resource** (never Reserve); requires feasibility study before commercial sizing. |
+| **4** | **Economically Recoverable Reserve (`E1 + F1 + G1/G2`, UNFC `111`/`121`/`122`)** | `official_statistic` | Qualified primary reserve; still requires active mining lease/EC/FC verification. |
+| **5** | **Operating Mine Production** | `official_statistic` | Actual annual ROM / concentrate output (e.g., IBM annual return / USGS MCS `Prod_YYYY`). |
+| **6** | **Refining & Processing Capacity** | `company_claim` / `official_statistic` | Must separate **announced/MoU** vs. **installed nameplate** capacity; queued as `needs_validation`. |
+| **7** | **Actual Commercial Output** | `company_claim` / `official_statistic` | Verified sales/dispatch tonnage & grade compliance (`is_illustrative=False`, audited). |
 
 ---
 
-## 8. Testing, Acceptance Criteria & ADR Assessment
+## 4. USGS MCS Validation & Proposed Ingestion Mapping
 
-- **Testing & Acceptance Criteria:**
-  1. Unit tests verifying HS catalog expansion (`one_to_one` and `split_from_prior` concordance), USGS MCS deterministic CSV parser (preserving missing `"W"` / `"XX"` withheld values as `None`/`unknown`, never `0`), and Agent 6 `MaterialMarketLinkORM` idempotency.
-  2. PostgreSQL persistence tests verifying Agent 6 findings, refining `ProcessRouteORM` records, and `AuditEventORM` survival across session restarts and transaction rollback.
-  3. Zero regression across Agents 1, 2, 3 (`76+` existing tests), `ruff`, frontend `typecheck`/`lint`/`build`, and live browser checks on `/imports`, `/journey`, `/observatory`, `/opportunities`, `/feasibility`.
-- **ADR Requirement:** **No new ADR is required for schema/architecture** because Agent 6 reuses `CanonicalEntityORM`, `ProcessRouteORM`, `MaterialMarketLinkORM`, `ExternalSourceRegistryORM`, and `PolicyRegulationORM`. If an Alembic migration is later added to seed new HS codes or add a `mineral_supply_metrics` table, record **ADR 0006** at implementation time.
+- **Dataset Inspected:** USGS **Mineral Commodity Summaries (MCS)** annual tabular CSVs on ScienceBase (e.g., `MCS2024` / `MCS2025` World Data CSVs).
+- **Actual Observed Fields:** `Source` / `Commodity`, `Country` (including `"World Total"` / `"World total"`), `Type` (e.g., mine production vs. refinery production), `Prod_YYYY` (annual production columns), `Reserves` (Appendix C economic reserve criteria), and `Unit_meas` (e.g., `Metric tons`, `Thousand metric tons`, `Kilograms`).
+- **Special Missing/Quality Tokens:** `"W"` (withheld proprietary company data), `"XX"` (not applicable), `"NA"` (not available), `"e"` (estimated flag), `"—"` (zero).
+- **Ingestion Rule:**
+  - Map `"W"`, `"XX"`, `"NA"`, and blanks strictly to **`None` (`NULL`)** — **never convert `"W"` or `"XX"` to `0`**. Preserve raw token in `EvidenceFindingORM.limitations` / `transformation_log`.
+  - Normalize `Thousand metric tons` (`* 1000`) and `Kilograms` (`/ 1000`) to metric tonnes while preserving original `Unit_meas` and raw number.
+  - **Registry Status Rule:** Classify `src-reg-usgs-mcs` as **`ADAPTER_ONLY`** during planning/build; promote to **`LIVE`** **only after** a real download + PostgreSQL persistence test succeeds cleanly.
+
+---
+
+## 5. Indian & Global Source Audit & Source-to-Field Mapping Matrix
+
+| Source / Authority | Proposed `source_key` | Real Availability & Access Restrictions | Update Frequency | Classification (Until Live Verified) | Exact Usable Fields -> Target Schema Mapping |
+|---|---|---|---|---|---|
+| **USGS MCS (ScienceBase CSV)** | `src-reg-usgs-mcs` | Free public CSV download (`open_public`); no API key required | Annual (Jan/Feb) | **`ADAPTER_ONLY`** *(promote to `LIVE` only post-PG verification)* | `Commodity` -> `CanonicalEntityORM`; `Country` -> `geography`; `Prod_YYYY` -> `EvidenceFindingORM.value_text` (Tier 5); `Reserves` -> separate `EvidenceFindingORM` (Tier 4, `W`/`XX` -> `NULL`); `Unit_meas` -> `unit`. |
+| **IBM — Indian Minerals Yearbook & NMI** | `src-reg-ibm-myb` | Free PDF volumes on `ibm.gov.in` (`open_public`); no machine API; ~12–18 mo publication lag | Annual | `IMPORT_BASED` (`document_parse`) | State-wise `UNFC` `111/121/122` Reserves vs `211–334` Resources -> `EvidenceFindingORM` (`unfc_code`, Tier 3 vs 4); mine production & frequency groups -> Tier 5 `EvidenceFindingORM`. |
+| **GSI — National Geoscience Data Repository (NGDR)** | `src-reg-gsi-minerals` | Map visualization open; geospatial/report downloads require user registration + OTP (`restricted_portal`); never bypass auth | Continuous / incremental | `IMPORT_BASED` (`manual_import`) | Deposit lat/lon, state/district, `G4–G1` exploration stage, commodity -> `CanonicalEntityORM` (`facility_cluster`) + Tier 2/3 `EvidenceFindingORM`. |
+| **Ministry of Mines / NCMM & KABIL** | `src-reg-minmines-ncmm` | Public PDFs, PIB releases, auction notices (`open_public`); no API | Event-driven / periodic | `IMPORT_BASED` (`document_parse`) | Auctioned block status, NCMM targets, KABIL overseas JV/MoU terms -> `PolicyRegulationORM` + `needs_validation` `EvidenceFindingORM`. |
+| **IEA Critical Minerals Data Explorer** | `src-reg-iea-critmin` | Free public web explorer & downloadable Excel/CSV datasets (`open_public`, CC BY 4.0) | Annual (Outlook cycle) | `IMPORT_BASED` (`official_download`) | Technology demand scenarios (STEPS/APS/NZE) by mineral & clean-tech segment -> `claim_type="forecast"` `EvidenceFindingORM` (never mixed with historical stats). |
+| **UN Comtrade / Tradestat / DGCI&S** | *(Existing keys)* | Comtrade Preview active (`500 rows/call`, `401` on current key); Tradestat/DGCI&S manual CSV only | Monthly / Annual | `LIVE_PARTIAL` / `IMPORT_BASED` | Existing `TradeObservationORM` pipeline (`hs_code`, `period`, `flow_direction`, `origin_country`, `import_value_usd`, `quantity`, `mirror_reported_usd`). |
+| **Listed Miner/Refiner Filings (IREL, Vedanta, Hindalco, HCL, NMDC)** | *(Existing `src-reg-bse-nse`)* | Open public exchange PDFs via `POST /api/v1/ingestion/filings/import` | Quarterly / Annual | `IMPORT_BASED` (`manual_import`) | Announced vs. installed refining capacity, commissioning date, CAPEX -> Tier 6/7 `EvidenceFindingORM` (`claim_type="company_claim"`, `needs_validation`). |
+
+---
+
+## 6. Canonical Graph, Governance & Testing Readiness
+
+- **Canonical Graph Reuse:** Reuse `CanonicalEntityORM` (`hs_code`, `material`, `process_route`, `product`, `facility_cluster`, `policy_instrument`), `EntityAliasORM`, and `MaterialMarketLinkORM` (`supplies_manufacturing`, `processed_by`, `recovers_material`, `substitutes_import`, `regulated_by`, `targets_market`) for `corridor_critical_minerals`. No new entity tables needed initially.
+- **API & UI Plan (Reusing Existing Views):** Add `POST /api/v1/agents/critical-minerals/run`, `GET /api/v1/minerals/matrix`, and `POST /api/v1/ingestion/minerals/usgs-sync`; surface results inside existing `/imports`, `/journey`, `/observatory`, `/opportunities`, and `/feasibility` tabs with `is_illustrative` and `insufficient_evidence` gates intact.
+- **Acceptance Criteria Before Implementation:** (1) All `W`/`XX` USGS tokens verified `NULL` in unit & PG tests; (2) UNFC `G1–G4` vs `E1+F1` reserves strictly separated; (3) Multi-metal/residual HS codes (`81129200`, `25309099`, `26179000`) carry explicit caveat badges; (4) `76+` existing regression tests remain green. **No new ADR needed** unless a future migration adds dedicated mineral tables.

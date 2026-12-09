@@ -592,6 +592,64 @@ class TradeCsvImportResponse(BaseModel):
     imported_observations: list[TradeObservationSchema] = Field(default_factory=list)
 
 
+class ResearchSyncRequest(BaseModel):
+    """Parameters for incremental OpenAlex & optional patent ingestion."""
+
+    query: str = Field(
+        default="lithium iron phosphate battery black mass hydrometallurgical direct recycling",
+        min_length=3,
+        max_length=300,
+    )
+    entity_ids: list[str] = Field(default_factory=list)
+    category: str = "recycling_literature"
+    opportunity_id: str | None = None
+    per_page: int = Field(default=5, ge=1, le=25)
+    max_pages: int = Field(default=2, ge=1, le=5)
+    from_updated_date: str | None = None
+    include_epo_ops: bool = False
+    epo_cql_query: str | None = None
+    include_patentsview: bool = False
+
+
+class ResearchSyncResponse(BaseModel):
+    """Outcome of incremental research & patent ingestion run."""
+
+    sync_run_id: str
+    pages_fetched: int
+    sources_ingested: int
+    findings_ingested: int
+    duplicates_skipped: int
+    latest_updated_date: str | None = None
+    warnings: list[str] = Field(default_factory=list)
+    findings: list[EvidenceFindingSchema] = Field(default_factory=list)
+
+
+class FilingImportRequest(BaseModel):
+    """Manual or document-parsed BSE/NSE corporate disclosure or IPO patent entry."""
+
+    filing_authority: Literal["bse_nse", "ipo_india", "company_disclosure"]
+    entity_name: str = Field(min_length=2, max_length=200)
+    reference_code: str = Field(min_length=2, max_length=120)
+    title: str = Field(min_length=5, max_length=400)
+    document_url: str = Field(min_length=8, max_length=1000)
+    publication_date: date | None = None
+    excerpt: str = Field(min_length=10, max_length=2000)
+    numeric_value: float | str | None = None
+    unit: str | None = None
+    entity_ids: list[str] = Field(default_factory=list)
+    opportunity_id: str | None = None
+    access_mechanism: Literal["manual_import", "document_parse"] = "manual_import"
+
+
+class FilingImportResponse(BaseModel):
+    """Persisted manual filing & patent provenance outcome."""
+
+    sync_run_id: str
+    source: SourceRecordSchema
+    finding: EvidenceFindingSchema
+    content_hash: str
+
+
 class AdvancedRecyclingRunRequest(BaseModel):
     """Execution parameters for Agent 2 (Advanced Recycling Intelligence)."""
 

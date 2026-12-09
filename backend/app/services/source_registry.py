@@ -220,10 +220,15 @@ def _is_auth_env_configured(env_var: str | None) -> bool:
         return True
     if os.getenv(env_var, "").strip():
         return True
-    if env_var == "UN_COMTRADE_SUBSCRIPTION_KEY":
-        secret = get_settings().un_comtrade_subscription_key
-        return bool(secret and secret.get_secret_value().strip())
-    return False
+    settings = get_settings()
+    secret_map = {
+        "UN_COMTRADE_SUBSCRIPTION_KEY": settings.un_comtrade_subscription_key,
+        "OPENALEX_API_KEY": settings.openalex_api_key,
+        "EPO_OPS_KEY": settings.epo_ops_key,
+        "PATENTSVIEW_API_KEY": settings.patentsview_api_key,
+    }
+    secret = secret_map.get(env_var)
+    return bool(secret and secret.get_secret_value().strip())
 
 
 def ensure_registry_and_catalog_seeded(db: Session) -> None:

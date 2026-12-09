@@ -15,6 +15,11 @@ from sqlalchemy.orm import sessionmaker
 
 from alembic import command
 from app.agents.import_intelligence import parse_un_comtrade_payload
+from app.connectors.literature_scout import scout_openalex_works
+from app.connectors.patent_and_filings import (
+    scout_epo_ops_patents,
+    scout_patentsview_patents,
+)
 from app.connectors.un_comtrade import (
     MONTHLY_DATA_API_URL,
     ComtradeRateLimiter,
@@ -503,6 +508,200 @@ def test_tradestat_dgcis_csv_importer_and_rollback(tmp_path: Path) -> None:
             assert item["total_export_usd"] == 5_000_000.0
             assert item["trade_balance_usd"] == -95_000_000.0
             assert item["hhi_basis"] == "full_partner_disaggregation"
+    finally:
+        app.dependency_overrides.clear()
+        engine.dispose()
+
+
+def test_openalex_cursor_pagination_incremental_and_doi_deduplication() -> None:
+    """Verify cursor=* paging with API key, updated_date filter, and DOI dedup."""
+    captured_params: list[dict[str, str]] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        params = dict(request.url.params)
+        captured_params.append(params)
+        cur = params.get("cursor")
+        if cur == "*":
+            return httpx.Response(
+                200,
+                json={
+                    "meta": {"next_cursor": "cursor-page-2"},
+                    "results": [
+                        {
+                            "id": "https://openalex.org/W1001",
+                            "doi": "https://doi.org/10.1000/EXISTING.DOI",
+                            "title": "Already ingested study",
+                            "publication_date": "2025-01-10",
+                            "updated_date": "2026-11-10",
+                            "cited_by_count": 12,
+                        },
+                        {
+                            "id": "https://openalex.org/W1002",
+                            "doi": "https://doi.org/10.1000/NEW.STUDY.1",
+                            "title": "Novel LFP Black Mass Leaching Process",
+                            "publication_date": "2025-06-15",
+                            "updated_date": "2026-11-28",
+                            "cited_by_count": 19,
+                        },
+                    ],
+                },
+            )
+        return httpx.Response(
+            200,
+            json={
+                "meta": {"next_cursor": None},
+                "results": [
+                    {
+                        "id": "https://openalex.org/W1003",
+                        "doi": "https://doi.org/10.1000/NEW.STUDY.2",
+                        "title": "Direct Cathode Regeneration Pilot Report",
+                        "publication_date": "2026-02-01",
+                        "updated_date": "2026-12-01",
+                        "cited_by_count": 8,
+                    }
+                ],
+            },
+        )
+
+    with httpx.Client(transport=httpx.MockTransport(handler)) as client:
+        res = scout_openalex_works(
+            query="LFP recycling",
+            agent_id="global_tech_scout",
+            run_id="run-oa-cur",
+            entity_ids=["ent-mat-lfp"],
+            per_page=2,
+            max_pages=2,
+            api_key="test-oa-free-key",
+            from_updated_date="2026-11-01",
+            existing_dois={"10.1000/existing.doi"},
+            client=client,
+        )
+
+    assert res.error is None
+    assert res.pages_fetched == 2
+    assert res.duplicates_skipped == 1
+    assert len(res.findings) == 2
+    assert res.latest_updated_date == "2026-12-01"
+    assert res.content_hash.startswith("sha256:")
+    assert captured_params[0]["cursor"] == "*"
+    assert "from_updated_date:2026-11-01" in captured_params[0]["filter"]
+    assert captured_params[1]["cursor"] == "cursor-page-2"
+
+
+def test_patent_adapters_and_manual_corporate_filing_import(tmp_path: Path) -> None:
+    """Verify EPO OPS, PatentsView & BSE/NSE manual filing preserve non-API labels."""
+    # Unconfigured keys degrade cleanly with explicit warning
+    skipped = scout_epo_ops_patents("ic=H01M10/54", None, None, "run-1", [])
+    assert skipped.findings == []
+    assert any("EPO_OPS_KEY" in w for w in skipped.warnings)
+
+    def patent_handler(request: httpx.Request) -> httpx.Response:
+        if "auth/accesstoken" in str(request.url):
+            return httpx.Response(200, json={"access_token": "tok-123"})
+        if "ops.epo.org" in str(request.url):
+            return httpx.Response(
+                200,
+                json={
+                    "ops:world-patent-data": {
+                        "ops:biblio-search": {
+                            "ops:search-result": {
+                                "exchange-documents": [
+                                    {
+                                        "@country": "EP",
+                                        "@doc-number": "4123456",
+                                        "@kind": "A1",
+                                        "@date-publ": "20250912",
+                                        "bibliographic-data": {
+                                            "invention-title": [
+                                                {"$": "Hydrometallurgical LFP Li Recovery"}
+                                            ]
+                                        },
+                                    }
+                                ]
+                            }
+                        }
+                    }
+                },
+            )
+        return httpx.Response(
+            200,
+            json={
+                "patents": [
+                    {
+                        "patent_id": "12004567",
+                        "patent_title": "Selective Lithium Extraction from Black Mass",
+                        "patent_date": "2025-11-03",
+                    }
+                ]
+            },
+        )
+
+    with httpx.Client(transport=httpx.MockTransport(patent_handler)) as pclient:
+        epo = scout_epo_ops_patents(
+            "ic=H01M10/54",
+            "epo-key",
+            "epo-secret",
+            "run-pat-1",
+            ["ent-mat-lfp"],
+            client=pclient,
+        )
+        pv = scout_patentsview_patents(
+            "Lithium Extraction",
+            "pv-key",
+            "run-pat-2",
+            ["ent-mat-lfp"],
+            client=pclient,
+        )
+
+    assert epo.error is None and len(epo.findings) == 1
+    assert epo.findings[0].value == "EP4123456A1"
+    assert epo.findings[0].is_illustrative is False
+    assert pv.error is None and len(pv.findings) == 1
+    assert pv.findings[0].value == "US12004567"
+
+    # Verify POST /api/v1/ingestion/filings/import persists BSE/NSE manual filing cleanly
+    db_file = tmp_path / "filings.db"
+    engine = create_engine(
+        f"sqlite:///{db_file.as_posix()}", connect_args={"check_same_thread": False}
+    )
+    from app.models.entities import Base
+
+    Base.metadata.create_all(bind=engine)
+    session_local = sessionmaker(autocommit=False, autoflush=False, bind=engine)
+
+    def _override_db() -> Generator[object, None, None]:
+        db = session_local()
+        try:
+            yield db
+        finally:
+            db.close()
+
+    app.dependency_overrides[get_db] = _override_db
+    try:
+        with TestClient(app) as client:
+            res = client.post(
+                "/api/v1/ingestion/filings/import",
+                json={
+                    "filing_authority": "bse_nse",
+                    "entity_name": "Lohum / Listed Recycling Peer",
+                    "reference_code": "BSE-543210-FY26",
+                    "title": "FY26 Investor Presentation: Commercial Hydromet Plant Capacity",
+                    "document_url": "https://www.bseindia.com/xml-data/corpfiling/AttachHis/demo.pdf",
+                    "publication_date": "2026-10-28",
+                    "excerpt": (
+                        "Announced 10,000 TPA black mass hydromet processing line commissioning."
+                    ),
+                    "numeric_value": 10000,
+                    "unit": "TPA",
+                    "access_mechanism": "manual_import",
+                },
+            )
+            assert res.status_code == 201
+            body = res.json()
+            assert body["source"]["access_mechanism"] == "manual_import"
+            assert body["finding"]["claim_type"] == "company_claim"
+            assert body["finding"]["status"] == "needs_validation"
+            assert body["content_hash"].startswith("sha256:")
     finally:
         app.dependency_overrides.clear()
         engine.dispose()

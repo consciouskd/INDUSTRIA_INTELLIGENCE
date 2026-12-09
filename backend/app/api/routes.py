@@ -20,6 +20,7 @@ from app.agents.manufacturing_opportunity import (
     run_manufacturing_opportunity_agent,
 )
 from app.agents.orchestrator import run_shared_intelligence_pipeline
+from app.connectors.patent_and_filings import ingest_manual_patent_or_filing
 from app.core.config import get_settings
 from app.db.session import get_db
 from app.fixtures.anchor_data import (
@@ -41,6 +42,8 @@ from app.schemas.domain import (
     FeasibilityComputeRequest,
     FeasibilityContextResponse,
     FeasibilityScenarioDetailSchema,
+    FilingImportRequest,
+    FilingImportResponse,
     FindingReviewRequest,
     FindingReviewResponse,
     HsConcordanceItemSchema,
@@ -64,6 +67,8 @@ from app.schemas.domain import (
     ResearchHistoryItemSchema,
     ResearchNoteCreate,
     ResearchNoteSchema,
+    ResearchSyncRequest,
+    ResearchSyncResponse,
     ReviewQueueItemSchema,
     ScoreScenarioRequest,
     ScoreScenarioResponse,
@@ -92,6 +97,7 @@ from app.services.governance import (
 from app.services.hs_catalog import resolve_hs_concordance
 from app.services.import_flows import build_import_flows
 from app.services.research_canvas import answer_research_question
+from app.services.research_ingestion import sync_research_and_patents
 from app.services.research_store import (
     create_note_in_db,
     ensure_anchor_workspace_seeded,
@@ -890,3 +896,31 @@ def post_import_official_trade_csv(
         return import_official_trade_csv(db=db, payload=payload)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@router.post(
+    "/api/v1/ingestion/research/sync",
+    response_model=ResearchSyncResponse,
+    status_code=201,
+    tags=["ingestion", "research", "external-data"],
+)
+def post_sync_research_and_patents(
+    db: DbSession,
+    payload: ResearchSyncRequest | None = None,
+) -> ResearchSyncResponse:
+    """Run incremental OpenAlex & optional Patent API ingestion with DOI deduplication."""
+    return sync_research_and_patents(db=db, payload=payload or ResearchSyncRequest())
+
+
+@router.post(
+    "/api/v1/ingestion/filings/import",
+    response_model=FilingImportResponse,
+    status_code=201,
+    tags=["ingestion", "companies", "patents", "external-data"],
+)
+def post_import_filing_or_patent(
+    payload: FilingImportRequest,
+    db: DbSession,
+) -> FilingImportResponse:
+    """Ingest verified BSE/NSE corporate disclosure or manual IPO patent filing."""
+    return ingest_manual_patent_or_filing(db=db, payload=payload)

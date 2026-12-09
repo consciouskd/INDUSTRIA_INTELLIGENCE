@@ -447,7 +447,8 @@ export interface AgentRunRecord {
     | "un_comtrade_live"
     | "curated_recycling_corpus"
     | "openalex_live"
-    | "curated_manufacturing_corpus";
+    | "curated_manufacturing_corpus"
+    | "usgs_mcs_live";
   observations_ingested: number;
   findings_emitted: number;
   warnings: string[];
@@ -953,4 +954,47 @@ export interface PolicyReviewRequest {
   review_status: PolicyReviewStatus;
   reviewer: string;
   rationale: string;
+}
+
+
+export interface UsgsSyncRequest {
+  item_id?: string;
+  strategic_only?: boolean;
+}
+
+export interface UsgsSyncResponse {
+  sync_run_id: string;
+  agent_run_id: string;
+  source_url: string;
+  content_hash: string;
+  rows_parsed: number;
+  findings_upserted: number;
+  withheld_count: number;
+  warnings: string[];
+  error: string | null;
+}
+
+export interface MineralSupplyMatrixItem {
+  mineral_slug: string;
+  commodity_name: string;
+  world_production_2023_t: number | null;
+  world_reserves_2024_t: number | null;
+  top_producer_country: string | null;
+  top_producer_share_pct: number | null;
+  india_production_2023_t: number | null;
+  india_reserves_2024_t: number | null;
+  withheld_or_na_count: number;
+  total_findings_count: number;
+  needs_validation_count: number;
+  linked_hs_codes: string[];
+  india_cy2024_import_usd_m: number | null;
+  is_illustrative: boolean;
+}
+
+export interface MineralSupplyMatrixResponse {
+  generated_at: string;
+  mineral_count: number;
+  total_findings: number;
+  items: MineralSupplyMatrixItem[];
+  methodology_notes: string[];
 }

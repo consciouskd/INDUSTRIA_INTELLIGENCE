@@ -86,6 +86,22 @@ _DEFAULT_REGISTRY_SPECS: tuple[dict[str, Any], ...] = (
         ),
     },
     {
+        "source_key": "src-reg-usgs-mcs",
+        "display_name": "USGS Mineral Commodity Summaries (MCS 2025 World Data)",
+        "domain": "minerals",
+        "authority": "U.S. Geological Survey (National Minerals Information Center)",
+        "base_url": "https://www.sciencebase.gov/catalog/item/6798fd34d34ea8c18376e8ee",
+        "access_mechanism": "official_download",
+        "license_classification": "open_public",
+        "auth_env_var": None,
+        "cadence": "annual",
+        "rate_limit_spec": "Public ScienceBase CSV data release; no API key required",
+        "access_restriction_note": (
+            "Preserves W (withheld), XX (not applicable), NA, and e (estimated) tokens; "
+            "withheld cells stay NULL and never default to zero."
+        ),
+    },
+    {
         "source_key": "src-reg-cpcb-epr",
         "display_name": "CPCB Battery & E-Waste EPR Compliance Portals",
         "domain": "policy",

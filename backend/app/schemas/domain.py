@@ -689,6 +689,7 @@ class AgentRunRecordSchema(BaseModel):
         "curated_recycling_corpus",
         "openalex_live",
         "curated_manufacturing_corpus",
+        "usgs_mcs_live",
     ]
     observations_ingested: int
     findings_emitted: int
@@ -1303,3 +1304,54 @@ class PolicyReviewRequest(BaseModel):
     review_status: Literal["validated", "needs_validation", "rejected"]
     reviewer: str = Field(default="human_analyst", min_length=2, max_length=120)
     rationale: str = Field(min_length=5, max_length=1000)
+
+
+class UsgsSyncRequest(BaseModel):
+    """Request to sync USGS Mineral Commodity Summaries World Data CSV."""
+
+    item_id: str = Field(default="6798fd34d34ea8c18376e8ee", min_length=8, max_length=64)
+    strategic_only: bool = True
+    csv_text: str | None = Field(default=None, max_length=500000)
+
+
+class UsgsSyncResponse(BaseModel):
+    """Telemetry from idempotent USGS MCS ingestion."""
+
+    sync_run_id: str
+    agent_run_id: str
+    source_url: str
+    content_hash: str
+    rows_parsed: int
+    findings_upserted: int
+    withheld_count: int
+    warnings: list[str] = Field(default_factory=list)
+    error: str | None = None
+
+
+class MineralSupplyMatrixItemSchema(BaseModel):
+    """Per-mineral summary separating global production, reserves, India output & HS imports."""
+
+    mineral_slug: str
+    commodity_name: str
+    world_production_2023_t: float | None = None
+    world_reserves_2024_t: float | None = None
+    top_producer_country: str | None = None
+    top_producer_share_pct: float | None = None
+    india_production_2023_t: float | None = None
+    india_reserves_2024_t: float | None = None
+    withheld_or_na_count: int = 0
+    total_findings_count: int = 0
+    needs_validation_count: int = 0
+    linked_hs_codes: list[str] = Field(default_factory=list)
+    india_cy2024_import_usd_m: float | None = None
+    is_illustrative: bool = False
+
+
+class MineralSupplyMatrixResponse(BaseModel):
+    """Aggregated Agent 6 Critical Minerals supply matrix response."""
+
+    generated_at: datetime
+    mineral_count: int
+    total_findings: int
+    items: list[MineralSupplyMatrixItemSchema] = Field(default_factory=list)
+    methodology_notes: list[str] = Field(default_factory=list)

@@ -20,6 +20,7 @@ import { EmptyState, ErrorState, LoadingState } from "@/components/StateFeedback
 import {
   fetchAgentRuns,
   fetchFindings,
+  fetchMineralsMatrix,
   fetchPolicyRegulations,
   fetchSourceRegistry,
   fetchSources,
@@ -31,6 +32,7 @@ import {
   runImportIntelligenceAgent,
   runManufacturingOpportunityAgent,
   runSharedIntelligencePipeline,
+  syncUsgsMinerals,
 } from "@/lib/api";
 import type {
   AgentRunRecord,
@@ -40,6 +42,7 @@ import type {
   ExternalSourceRegistryItem,
   ExternalSyncRunItem,
   FindingStatus,
+  MineralSupplyMatrixResponse,
   PolicyAuthority,
   PolicyRegulationItem,
   PolicyReviewStatus,
@@ -57,6 +60,7 @@ type ObservatoryState =
       registry: ExternalSourceRegistryItem[];
       syncRuns: ExternalSyncRunItem[];
       policies: PolicyRegulationItem[];
+      mineralsMatrix: MineralSupplyMatrixResponse;
     }
   | { kind: "error"; message: string };
 
@@ -94,20 +98,30 @@ export default function AgentObservatoryPage() {
   // External Source Registry & Official Policy Registry filters/actions
   const [authorityFilter, setAuthorityFilter] = useState<"all" | PolicyAuthority>("all");
   const [submittingPolicyId, setSubmittingPolicyId] = useState<string | null>(null);
+  const [syncingUsgs, setSyncingUsgs] = useState(false);
 
   const loadData = useCallback(async () => {
     setState({ kind: "loading" });
     try {
-      const [findings, sources, runs, duplicates, registry, syncRuns, policies] =
-        await Promise.all([
-          fetchFindings(),
-          fetchSources(),
-          fetchAgentRuns(),
-          fetchWorkspaceDuplicates(),
-          fetchSourceRegistry(),
-          fetchSyncRuns(undefined, 15),
-          fetchPolicyRegulations(),
-        ]);
+      const [
+        findings,
+        sources,
+        runs,
+        duplicates,
+        registry,
+        syncRuns,
+        policies,
+        mineralsMatrix,
+      ] = await Promise.all([
+        fetchFindings(),
+        fetchSources(),
+        fetchAgentRuns(),
+        fetchWorkspaceDuplicates(),
+        fetchSourceRegistry(),
+        fetchSyncRuns(undefined, 15),
+        fetchPolicyRegulations(),
+        fetchMineralsMatrix(),
+      ]);
       setState({
         kind: "ready",
         findings,
@@ -117,6 +131,7 @@ export default function AgentObservatoryPage() {
         registry,
         syncRuns,
         policies,
+        mineralsMatrix,
       });
     } catch (error) {
       setState({
@@ -236,6 +251,26 @@ export default function AgentObservatoryPage() {
       setActionMsg(error instanceof Error ? error.message : "Failed to update policy review.");
     } finally {
       setSubmittingPolicyId(null);
+    }
+  };
+
+  const handleSyncUsgs = async () => {
+    setSyncingUsgs(true);
+    setActionMsg(null);
+    try {
+      const res = await syncUsgsMinerals({ strategic_only: true });
+      if (res.error) {
+        setActionMsg(`USGS MCS sync failed: ${res.error}`);
+      } else {
+        setActionMsg(
+          `USGS MCS sync (${res.sync_run_id}) ingested ${res.rows_parsed} rows into ${res.findings_upserted} idempotent findings (${res.withheld_count} W/XX/NA preserved as NULL).`
+        );
+      }
+      await loadData();
+    } catch (error) {
+      setActionMsg(error instanceof Error ? error.message : "USGS MCS sync failed.");
+    } finally {
+      setSyncingUsgs(false);
     }
   };
 
@@ -984,6 +1019,110 @@ export default function AgentObservatoryPage() {
                       </div>
                     );
                   })}
+                </div>
+              )}
+            </section>
+
+            <section aria-label="Agent 6 USGS critical minerals supply matrix" className="space-y-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <h2 className="flex items-center gap-2 text-base font-semibold text-[var(--text-primary)]">
+                    <Database className="h-4 w-4 text-[var(--text-secondary)]" aria-hidden="true" />
+                    Agent 6 · USGS Critical Minerals Supply Matrix ({state.mineralsMatrix.mineral_count})
+                  </h2>
+                  <p className="text-xs text-[var(--text-secondary)]">
+                    USGS MCS 2025 global production vs. Appendix C reserves alongside Agent 1 CY2024
+                    HS import exposure ({state.mineralsMatrix.total_findings} findings). Withheld W/XX
+                    values stay NULL.
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  disabled={syncingUsgs}
+                  onClick={() => void handleSyncUsgs()}
+                  className="rounded-lg bg-slate-900 px-3 py-1.5 text-xs font-semibold text-white hover:bg-slate-800 disabled:opacity-50"
+                >
+                  {syncingUsgs ? "Syncing USGS MCS…" : "Sync Live USGS MCS 2025"}
+                </button>
+              </div>
+
+              {state.mineralsMatrix.items.length === 0 ? (
+                <EmptyState
+                  title="No USGS mineral findings ingested yet"
+                  description="Click 'Sync Live USGS MCS 2025' to download and persist official ScienceBase CSV data."
+                />
+              ) : (
+                <div className="overflow-x-auto rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-surface)]">
+                  <table className="w-full border-collapse text-left text-xs">
+                    <thead>
+                      <tr className="border-b border-[var(--border-hairline)] bg-[var(--bg-subtle)] text-[var(--text-muted)]">
+                        <th className="px-4 py-2.5 font-medium">Mineral</th>
+                        <th className="px-4 py-2.5 font-medium">World Prod 2023 (t)</th>
+                        <th className="px-4 py-2.5 font-medium">World Reserves 2024 (t)</th>
+                        <th className="px-4 py-2.5 font-medium">Top Producer</th>
+                        <th className="px-4 py-2.5 font-medium">India Prod / Reserves</th>
+                        <th className="px-4 py-2.5 font-medium">Withheld (W/XX)</th>
+                        <th className="px-4 py-2.5 font-medium">India CY24 HS Imports</th>
+                        <th className="px-4 py-2.5 font-medium">Review Queue</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-[var(--border-hairline)]">
+                      {state.mineralsMatrix.items.map((item) => (
+                        <tr key={item.mineral_slug}>
+                          <td className="px-4 py-3">
+                            <div className="font-semibold text-[var(--text-primary)]">
+                              {item.commodity_name}
+                            </div>
+                            <div className="font-mono text-[10px] text-[var(--text-muted)]">
+                              HS: {item.linked_hs_codes.join(", ") || "upstream_pending"}
+                            </div>
+                          </td>
+                          <td className="px-4 py-3 font-mono">
+                            {item.world_production_2023_t !== null
+                              ? item.world_production_2023_t.toLocaleString("en-US")
+                              : "unknown"}
+                          </td>
+                          <td className="px-4 py-3 font-mono">
+                            {item.world_reserves_2024_t !== null
+                              ? item.world_reserves_2024_t.toLocaleString("en-US")
+                              : "unknown"}
+                          </td>
+                          <td className="px-4 py-3">
+                            {item.top_producer_country ? (
+                              <span>
+                                <strong>{item.top_producer_country}</strong>
+                                {item.top_producer_share_pct !== null
+                                  ? ` (${item.top_producer_share_pct}%)`
+                                  : ""}
+                              </span>
+                            ) : (
+                              "unknown"
+                            )}
+                          </td>
+                          <td className="px-4 py-3 font-mono text-[11px]">
+                            {item.india_production_2023_t !== null
+                              ? `${item.india_production_2023_t.toLocaleString("en-US")} t`
+                              : "not reported"}{" "}
+                            /{" "}
+                            {item.india_reserves_2024_t !== null
+                              ? `${item.india_reserves_2024_t.toLocaleString("en-US")} t`
+                              : "not reported"}
+                          </td>
+                          <td className="px-4 py-3 font-mono">{item.withheld_or_na_count}</td>
+                          <td className="px-4 py-3 font-mono">
+                            {item.india_cy2024_import_usd_m !== null
+                              ? `$${item.india_cy2024_import_usd_m.toLocaleString("en-US")}M`
+                              : "n/a"}
+                          </td>
+                          <td className="px-4 py-3">
+                            <span className="rounded border border-amber-300 bg-amber-50 px-2 py-0.5 text-[10px] font-medium text-amber-900">
+                              {item.needs_validation_count}/{item.total_findings_count} needs_validation
+                            </span>
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
                 </div>
               )}
             </section>

@@ -16,6 +16,7 @@ import type {
   ImportFlowData,
   ManufacturingEvaluationResponse,
   MaterialToMarketChainResponse,
+  MineralSupplyMatrixResponse,
   OpportunityApprovalRequest,
   OpportunityApprovalResponse,
   OpportunityDetail,
@@ -36,6 +37,8 @@ import type {
   SharedPipelineRunResponse,
   SourceRecord,
   TradeAnalyticsResponse,
+  UsgsSyncRequest,
+  UsgsSyncResponse,
 } from "@/types/domain";
 import type { SystemStatusResponse } from "@/types/system";
 
@@ -411,4 +414,16 @@ export function reviewPolicyRegulation(
     `/api/v1/policy/regulations/${encodeURIComponent(regulationId)}/review`,
     payload
   );
+}
+
+
+export function syncUsgsMinerals(payload: UsgsSyncRequest = {}): Promise<UsgsSyncResponse> {
+  return apiPost<UsgsSyncRequest, UsgsSyncResponse>(
+    "/api/v1/ingestion/minerals/usgs-sync",
+    payload
+  );
+}
+
+export function fetchMineralsMatrix(): Promise<MineralSupplyMatrixResponse> {
+  return apiGet<MineralSupplyMatrixResponse>("/api/v1/minerals/matrix");
 }

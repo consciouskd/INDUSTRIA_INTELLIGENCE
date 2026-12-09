@@ -10,6 +10,10 @@ from app.agents.advanced_recycling import (
     get_recycling_comparison_view,
     run_advanced_recycling_agent,
 )
+from app.agents.critical_minerals import (
+    build_critical_minerals_matrix,
+    sync_usgs_mineral_intelligence,
+)
 from app.agents.import_intelligence import (
     SNAPSHOT_SOURCES,
     get_emitted_trade_findings,
@@ -53,6 +57,7 @@ from app.schemas.domain import (
     ManufacturingEvaluationResponse,
     ManufacturingRunRequest,
     MaterialToMarketChainResponse,
+    MineralSupplyMatrixResponse,
     OpportunityApprovalRequest,
     OpportunityApprovalResponse,
     OpportunityDetailSchema,
@@ -82,6 +87,8 @@ from app.schemas.domain import (
     TradeAnalyticsResponse,
     TradeCsvImportRequest,
     TradeCsvImportResponse,
+    UsgsSyncRequest,
+    UsgsSyncResponse,
 )
 from app.schemas.health import SystemStatusResponse
 from app.services.deduplication import detect_workspace_duplicates
@@ -988,3 +995,27 @@ def post_review_policy_regulation(
         )
     except LookupError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+
+@router.post(
+    "/api/v1/ingestion/minerals/usgs-sync",
+    response_model=UsgsSyncResponse,
+    status_code=201,
+    tags=["ingestion", "minerals", "external-data"],
+)
+def post_sync_usgs_minerals(
+    db: DbSession,
+    payload: UsgsSyncRequest | None = None,
+) -> UsgsSyncResponse:
+    """Download & ingest USGS MCS World Data CSV into PostgreSQL idempotently."""
+    return sync_usgs_mineral_intelligence(db=db, payload=payload)
+
+
+@router.get(
+    "/api/v1/minerals/matrix",
+    response_model=MineralSupplyMatrixResponse,
+    tags=["minerals", "agent-6"],
+)
+def get_critical_minerals_matrix(db: DbSession) -> MineralSupplyMatrixResponse:
+    """Return Agent 6 USGS production/reserves & linked Agent 1 HS import summary."""
+    return build_critical_minerals_matrix(db=db)

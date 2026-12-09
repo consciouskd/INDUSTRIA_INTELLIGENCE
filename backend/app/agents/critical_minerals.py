@@ -1,11 +1,13 @@
 """Agent 6 — Critical Minerals & Materials Intelligence (USGS MCS Vertical Slice).
 
 Reuses canonical entities, source registry, evidence findings, and audit history.
-Keeps reserves, production, and estimates strictly separate; never converts W/XX/NA to zero.
+Keeps CY2023 production, CY2024 estimated production, reserves, and capacity separate;
+groups calculations strictly by (mineral, TYPE) and preserves W/XX/NA/em-dash as NULL.
 """
 
 from __future__ import annotations
 
+import hashlib
 import re
 import time
 from collections import defaultdict
@@ -17,6 +19,7 @@ from sqlalchemy.orm import Session
 from app.connectors.usgs_mcs import (
     USGS_MCS_2025_ITEM_ID,
     UsgsParsedRow,
+    UsgsTokenResult,
     fetch_and_parse_usgs_mcs,
 )
 from app.models.entities import (
@@ -66,9 +69,94 @@ def _slugify(text: str) -> str:
     return re.sub(r"[^a-z0-9]+", "-", text.casefold()).strip("-")
 
 
+def _series_tag(series_type: str) -> str:
+    clean = _slugify(series_type)[:10].strip("-") or "series"
+    digest = hashlib.sha1(series_type.strip().encode("utf-8")).hexdigest()[:6]
+    return f"{clean}-{digest}"
+
+
 def _is_world_row(country: str) -> bool:
     low = country.strip().casefold()
     return low.startswith("world total") or low == "world"
+
+
+def _emit_usgs_metric_finding(
+    *,
+    row: UsgsParsedRow,
+    tok: UsgsTokenResult,
+    val_tonnes: float | None,
+    metric_key: str,
+    col_label: str,
+    category: str,
+    period: str,
+    event_date: date,
+    notes: str,
+    run_id: str,
+    source_id: str,
+    source_url: str,
+    pub_date: date,
+    retrieved_at: datetime,
+    entity_id: str,
+    title_label: str,
+    force_estimate: bool = False,
+) -> EvidenceFindingSchema | None:
+    """Build one idempotent EvidenceFindingSchema preserving series_type and NULL tokens."""
+    if tok.token_flag == "missing":
+        return None
+    is_withheld = tok.token_flag in _WITHHELD_FLAGS
+    final_val = None if is_withheld else val_tonnes
+    is_est = force_estimate or tok.is_estimated
+    claim_type = "estimate" if is_est else "official_statistic"
+    val_desc = (
+        f"token '{tok.raw_repr}' ({tok.token_flag})"
+        if is_withheld
+        else f"{final_val:,.1f} t (raw: {tok.value} {row.raw_unit})"
+        if final_val is not None
+        else f"{tok.value} {row.raw_unit}"
+    )
+    country_slug = _slugify(row.country)
+    s_tag = _series_tag(row.series_type)
+
+    return EvidenceFindingSchema(
+        finding_id=f"find-min-usgs-{row.mineral_slug}-{country_slug}-{s_tag}-{metric_key}",
+        agent_id=AGENT_ID,
+        run_id=run_id,
+        title=f"USGS {row.commodity} {title_label} — {row.country}",
+        summary=f"{row.commodity} ({row.series_type}) {title_label} in {row.country}: {val_desc}.",
+        category=category,
+        geography=row.country,
+        entity_ids=[entity_id],
+        claim_type=claim_type,
+        claim=(
+            f"USGS MCS 2025 reports {row.commodity} ({row.series_type}) {title_label} "
+            f"for {row.country} as {val_desc}."
+        ),
+        value=final_val,
+        unit="tonnes" if final_val is not None else (row.raw_unit or "unknown"),
+        period=period,
+        event_date=event_date,
+        source_id=source_id,
+        source_url=source_url,
+        source_title="USGS Mineral Commodity Summaries 2025 — World Data",
+        publisher="U.S. Geological Survey",
+        publication_date=pub_date,
+        retrieved_at=retrieved_at,
+        evidence_excerpt_or_location=(
+            f"{row.source_edition} | {row.commodity} | {row.series_type} | "
+            f"{row.country} | {col_label}={tok.raw_repr}"
+        ),
+        source_quality="Primary official USGS NMIC annual statistical release",
+        confidence_score=(0.45 if is_withheld else (0.65 if is_est else 0.72)),
+        confidence_rationale=(
+            "Official USGS table; withheld/NA values kept NULL and estimates flagged."
+        ),
+        limitations=f"Notes: {notes or 'None'} | Token: {tok.token_flag} | Type: {row.series_type}",
+        conflicts=[],
+        next_validation_step="Verify country metric & footnotes against USGS MCS 2025 PDF.",
+        status="needs_validation",
+        freshness="fresh",
+        is_illustrative=False,
+    )
 
 
 def _build_usgs_findings_for_row(
@@ -77,142 +165,108 @@ def _build_usgs_findings_for_row(
     run_id: str,
     source_id: str,
     source_url: str,
-    pub_date,
+    pub_date: date,
     retrieved_at: datetime,
     entity_id: str,
 ) -> list[EvidenceFindingSchema]:
-    """Emit separate idempotent findings for reserves vs production (preserving W/XX/NA)."""
-    country_slug = _slugify(row.country)
-    series_tag = _slugify(row.series_type)[:12].strip("-") or "series"
-    findings: list[EvidenceFindingSchema] = []
-
-    # 1. Production 2023 (official statistic or withheld/NA)
-    p23 = row.prod_2023
-    if p23.token_flag != "missing":
-        is_withheld = p23.token_flag in _WITHHELD_FLAGS
-        val_tonnes = None if is_withheld else row.prod_2023_tonnes
-        claim_type = "estimate" if p23.is_estimated else "official_statistic"
-        val_desc = (
-            f"token '{p23.raw_repr}' ({p23.token_flag})"
-            if is_withheld
-            else f"{val_tonnes:,.1f} t (raw: {p23.value} {row.raw_unit})"
+    """Emit separate findings for 2023 prod, 2024 est prod, 2024 reserves, and capacity."""
+    specs = [
+        (
+            row.prod_2023,
+            row.prod_2023_tonnes,
+            "prod2023",
+            "PROD_2023",
+            "critical_mineral_production",
+            "CY2023",
+            date(2023, 12, 31),
+            row.prod_notes,
+            "2023 Production",
+            False,
+        ),
+        (
+            row.prod_2024_est,
+            row.prod_2024_est_tonnes,
+            "prod2024est",
+            "PROD_EST_2024",
+            "critical_mineral_production",
+            "CY2024",
+            date(2024, 12, 31),
+            row.prod_notes,
+            "2024 Estimated Production",
+            True,
+        ),
+        (
+            row.reserves_2024,
+            row.reserves_2024_tonnes,
+            "res2024",
+            "RESERVES_2024",
+            "critical_mineral_reserves",
+            "CY2024",
+            date(2024, 12, 31),
+            row.reserve_notes,
+            "2024 Reserves",
+            False,
+        ),
+        (
+            row.cap_2023,
+            row.cap_2023_tonnes,
+            "cap2023",
+            "CAP_2023",
+            "critical_mineral_capacity",
+            "CY2023",
+            date(2023, 12, 31),
+            row.cap_notes,
+            "2023 Capacity",
+            False,
+        ),
+        (
+            row.cap_2024_est,
+            row.cap_2024_est_tonnes,
+            "cap2024est",
+            "CAP_EST_2024",
+            "critical_mineral_capacity",
+            "CY2024",
+            date(2024, 12, 31),
+            row.cap_notes,
+            "2024 Estimated Capacity",
+            True,
+        ),
+    ]
+    out: list[EvidenceFindingSchema] = []
+    for (
+        tok,
+        val_t,
+        mkey,
+        col_lbl,
+        cat,
+        per,
+        ev_dt,
+        notes,
+        title_lbl,
+        force_est,
+    ) in specs:
+        item = _emit_usgs_metric_finding(
+            row=row,
+            tok=tok,
+            val_tonnes=val_t,
+            metric_key=mkey,
+            col_label=col_lbl,
+            category=cat,
+            period=per,
+            event_date=ev_dt,
+            notes=notes,
+            run_id=run_id,
+            source_id=source_id,
+            source_url=source_url,
+            pub_date=pub_date,
+            retrieved_at=retrieved_at,
+            entity_id=entity_id,
+            title_label=title_lbl,
+            force_estimate=force_est,
         )
-        findings.append(
-            EvidenceFindingSchema(
-                finding_id=(
-                    f"find-min-usgs-{row.mineral_slug}-{country_slug}-{series_tag}-prod2023"
-                ),
-                agent_id=AGENT_ID,
-                run_id=run_id,
-                title=f"USGS {row.commodity} 2023 Production — {row.country}",
-                summary=(
-                    f"{row.commodity} ({row.series_type}) 2023 production in "
-                    f"{row.country}: {val_desc}."
-                ),
-                category="critical_mineral_production",
-                geography=row.country,
-                entity_ids=[entity_id],
-                claim_type=claim_type,
-                claim=(
-                    f"USGS MCS 2025 reports {row.commodity} ({row.series_type}) 2023 output "
-                    f"for {row.country} as {val_desc}."
-                ),
-                value=val_tonnes,
-                unit="tonnes" if val_tonnes is not None else row.raw_unit,
-                period="CY2023",
-                event_date=date(2023, 12, 31),
-                source_id=source_id,
-                source_url=source_url,
-                source_title="USGS Mineral Commodity Summaries 2025 — World Data",
-                publisher="U.S. Geological Survey",
-                publication_date=pub_date,
-                retrieved_at=retrieved_at,
-                evidence_excerpt_or_location=(
-                    f"{row.source_edition} | {row.commodity} | {row.country} | "
-                    f"PROD_2023={p23.raw_repr}"
-                ),
-                source_quality="Primary official USGS NMIC annual statistical release",
-                confidence_score=0.7 if not is_withheld else 0.45,
-                confidence_rationale=(
-                    "Official USGS table; withheld/NA values kept NULL until cross-checked."
-                ),
-                limitations=f"Notes: {row.prod_notes or 'None'} | Token: {p23.token_flag}",
-                conflicts=[],
-                next_validation_step=(
-                    "Verify country production & footnotes against USGS MCS 2025 PDF."
-                ),
-                status="needs_validation",
-                freshness="fresh",
-                is_illustrative=False,
-            )
-        )
-
-    # 2. Reserves 2024 (kept strictly separate from production & geological resources)
-    r24 = row.reserves_2024
-    if r24.token_flag != "missing":
-        is_withheld = r24.token_flag in {
-            "withheld_W",
-            "not_applicable_XX",
-            "not_available_NA",
-            "zero_dash",
-        }
-        val_tonnes = None if is_withheld else row.reserves_2024_tonnes
-        val_desc = (
-            f"token '{r24.raw_repr}' ({r24.token_flag})"
-            if is_withheld
-            else f"{val_tonnes:,.1f} t (raw: {r24.value} {row.raw_unit})"
-        )
-        findings.append(
-            EvidenceFindingSchema(
-                finding_id=(
-                    f"find-min-usgs-{row.mineral_slug}-{country_slug}-{series_tag}-res2024"
-                ),
-                agent_id=AGENT_ID,
-                run_id=run_id,
-                title=f"USGS {row.commodity} 2024 Reserves — {row.country}",
-                summary=(
-                    f"{row.commodity} 2024 reserves (USGS Appendix C) in "
-                    f"{row.country}: {val_desc}."
-                ),
-                category="critical_mineral_reserves",
-                geography=row.country,
-                entity_ids=[entity_id],
-                claim_type="estimate" if r24.is_estimated else "official_statistic",
-                claim=(
-                    f"USGS MCS 2025 reports {row.commodity} 2024 reserves for {row.country} "
-                    f"as {val_desc} (USGS Appendix C criteria; distinct from UNFC G3/G4)."
-                ),
-                value=val_tonnes,
-                unit="tonnes" if val_tonnes is not None else row.raw_unit,
-                period="CY2024",
-                event_date=date(2024, 12, 31),
-                source_id=source_id,
-                source_url=source_url,
-                source_title="USGS Mineral Commodity Summaries 2025 — World Data",
-                publisher="U.S. Geological Survey",
-                publication_date=pub_date,
-                retrieved_at=retrieved_at,
-                evidence_excerpt_or_location=(
-                    f"{row.source_edition} | {row.commodity} | {row.country} | "
-                    f"RESERVES_2024={r24.raw_repr}"
-                ),
-                source_quality="Primary official USGS NMIC reserve estimate (Appendix C criteria)",
-                confidence_score=0.65 if not is_withheld else 0.4,
-                confidence_rationale=(
-                    "Reserves alone do not establish Indian feasibility or commercial supply."
-                ),
-                limitations=f"Notes: {row.reserve_notes or 'None'} | Token: {r24.token_flag}",
-                conflicts=[],
-                next_validation_step=(
-                    "Review reserve basis (JORC/UNFC/USGS) before any downstream sizing."
-                ),
-                status="needs_validation",
-                freshness="fresh",
-                is_illustrative=False,
-            )
-        )
-
-    return findings
+        if item is not None:
+            out.append(item)
+    return out
 
 
 def sync_usgs_mineral_intelligence(
@@ -308,7 +362,13 @@ def sync_usgs_mineral_intelligence(
             )
             db.flush()
 
-        for tok in (row.prod_2023, row.prod_2024_est, row.reserves_2024):
+        for tok in (
+            row.prod_2023,
+            row.prod_2024_est,
+            row.reserves_2024,
+            row.cap_2023,
+            row.cap_2024_est,
+        ):
             if tok.token_flag in {"withheld_W", "not_applicable_XX", "not_available_NA"}:
                 withheld_count += 1
 
@@ -353,7 +413,7 @@ def sync_usgs_mineral_intelligence(
             run_id=run_id,
             agent_id=AGENT_ID,
             agent_name="Agent 6: Critical Minerals & Materials Intelligence",
-            charter_summary="Ingest USGS MCS 2025 global production & reserves safely.",
+            charter_summary="Ingest USGS MCS 2025 production, estimates, capacity & reserves.",
             status="completed",
             started_at=started,
             finished_at=finished_at,
@@ -396,8 +456,19 @@ def sync_usgs_mineral_intelligence(
     )
 
 
+def _extract_series_type(finding: EvidenceFindingORM) -> str:
+    """Extract USGS TYPE cleanly from evidence_excerpt_or_location or limitations."""
+    loc = finding.evidence_excerpt_or_location or ""
+    parts = [p.strip() for p in loc.split("|")]
+    if len(parts) >= 5:
+        return parts[2]
+    lim = finding.limitations or ""
+    m = re.search(r"Type:\s*(.+)$", lim)
+    return m.group(1).strip() if m else "Unknown series type"
+
+
 def build_critical_minerals_matrix(db: Session) -> MineralSupplyMatrixResponse:
-    """Assemble per-mineral USGS production/reserves + Agent 1 HS exposure from PostgreSQL."""
+    """Group USGS metrics strictly by (mineral_slug, series_type) without mixing TYPEs."""
     ensure_registry_and_catalog_seeded(db)
     usgs_rows = (
         db.query(EvidenceFindingORM, SourceRecordORM)
@@ -412,31 +483,49 @@ def build_critical_minerals_matrix(db: Session) -> MineralSupplyMatrixResponse:
         if not o.is_illustrative and o.period == "CY2024" and o.flow_direction == "import"
     ]
 
-    by_slug: dict[str, list[EvidenceFindingORM]] = defaultdict(list)
+    grouped: dict[tuple[str, str], list[EvidenceFindingORM]] = defaultdict(list)
     for finding, _ in usgs_rows:
-        # finding_id pattern: find-min-usgs-{slug}-{country}-{metric}
-        parts = finding.finding_id.split("-")
-        if len(parts) >= 5 and finding.finding_id.startswith("find-min-usgs-"):
-            # entity_id is ent-mat-usgs-{slug}
-            slug = (
-                finding.entity_ids[0].replace("ent-mat-usgs-", "")
-                if finding.entity_ids
-                else parts[3]
-            )
-            by_slug[slug].append(finding)
+        if not finding.finding_id.startswith("find-min-usgs-"):
+            continue
+        slug = (
+            finding.entity_ids[0].replace("ent-mat-usgs-", "")
+            if finding.entity_ids
+            else finding.finding_id.split("-")[3]
+        )
+        series_type = _extract_series_type(finding)
+        grouped[(slug, series_type)].append(finding)
 
     items: list[MineralSupplyMatrixItemSchema] = []
-    for slug in sorted(by_slug.keys()):
-        rows = by_slug[slug]
+    for slug, series_type in sorted(grouped.keys()):
+        rows = grouped[(slug, series_type)]
         commodity_label = rows[0].title.replace("USGS ", "").split(" 202")[0].strip()
 
-        prod_rows = [r for r in rows if r.category == "critical_mineral_production"]
+        prod23_rows = [
+            r for r in rows if r.category == "critical_mineral_production" and r.period == "CY2023"
+        ]
+        prod24_rows = [
+            r for r in rows if r.category == "critical_mineral_production" and r.period == "CY2024"
+        ]
         res_rows = [r for r in rows if r.category == "critical_mineral_reserves"]
+        cap23_rows = [
+            r for r in rows if r.category == "critical_mineral_capacity" and r.period == "CY2023"
+        ]
+        cap24_rows = [
+            r for r in rows if r.category == "critical_mineral_capacity" and r.period == "CY2024"
+        ]
 
-        world_prod = next(
+        world_prod23 = next(
             (
                 float(r.value_text)
-                for r in prod_rows
+                for r in prod23_rows
+                if _is_world_row(r.geography) and r.value_text is not None
+            ),
+            None,
+        )
+        world_prod24 = next(
+            (
+                float(r.value_text)
+                for r in prod24_rows
                 if _is_world_row(r.geography) and r.value_text is not None
             ),
             None,
@@ -449,10 +538,26 @@ def build_critical_minerals_matrix(db: Session) -> MineralSupplyMatrixResponse:
             ),
             None,
         )
+        world_cap23 = next(
+            (
+                float(r.value_text)
+                for r in cap23_rows
+                if _is_world_row(r.geography) and r.value_text is not None
+            ),
+            None,
+        )
+        world_cap24 = next(
+            (
+                float(r.value_text)
+                for r in cap24_rows
+                if _is_world_row(r.geography) and r.value_text is not None
+            ),
+            None,
+        )
 
-        # Top producing country (excluding World & Other countries)
+        # Top producer strictly within this same (mineral, series_type)
         country_prods: list[tuple[str, float]] = []
-        for r in prod_rows:
+        for r in prod23_rows:
             if _is_world_row(r.geography) or "other countries" in r.geography.casefold():
                 continue
             if r.value_text is not None:
@@ -464,15 +569,23 @@ def build_critical_minerals_matrix(db: Session) -> MineralSupplyMatrixResponse:
         top_country = country_prods[0][0] if country_prods else None
         top_val = country_prods[0][1] if country_prods else None
         top_share = (
-            round((top_val / world_prod) * 100.0, 1)
-            if (top_val is not None and world_prod and world_prod > 0)
+            round((top_val / world_prod23) * 100.0, 1)
+            if (top_val is not None and world_prod23 and world_prod23 > 0)
             else None
         )
 
-        india_prod = next(
+        india_prod23 = next(
             (
                 float(r.value_text)
-                for r in prod_rows
+                for r in prod23_rows
+                if r.geography.casefold() == "india" and r.value_text is not None
+            ),
+            None,
+        )
+        india_prod24 = next(
+            (
+                float(r.value_text)
+                for r in prod24_rows
                 if r.geography.casefold() == "india" and r.value_text is not None
             ),
             None,
@@ -488,7 +601,8 @@ def build_critical_minerals_matrix(db: Session) -> MineralSupplyMatrixResponse:
         withheld_cnt = sum(
             1
             for r in rows
-            if r.value_text is None and ("withheld_W" in r.limitations or "not_" in r.limitations)
+            if r.value_text is None
+            and ("withheld_W" in r.limitations or "not_" in r.limitations)
         )
         needs_val_cnt = sum(1 for r in rows if r.status == "needs_validation")
 
@@ -503,11 +617,16 @@ def build_critical_minerals_matrix(db: Session) -> MineralSupplyMatrixResponse:
             MineralSupplyMatrixItemSchema(
                 mineral_slug=slug,
                 commodity_name=commodity_label,
-                world_production_2023_t=world_prod,
+                series_type=series_type,
+                world_production_2023_t=world_prod23,
+                world_production_2024_est_t=world_prod24,
                 world_reserves_2024_t=world_res,
+                world_capacity_2023_t=world_cap23,
+                world_capacity_2024_est_t=world_cap24,
                 top_producer_country=top_country,
                 top_producer_share_pct=top_share,
-                india_production_2023_t=india_prod,
+                india_production_2023_t=india_prod23,
+                india_production_2024_est_t=india_prod24,
                 india_reserves_2024_t=india_res,
                 withheld_or_na_count=withheld_cnt,
                 total_findings_count=len(rows),
@@ -524,8 +643,14 @@ def build_critical_minerals_matrix(db: Session) -> MineralSupplyMatrixResponse:
         total_findings=sum(it.total_findings_count for it in items),
         items=items,
         methodology_notes=[
-            "Production (CY2023) and Reserves (CY2024, USGS Appendix C) are stored separately.",
-            "Withheld (W), XX, and NA tokens remain NULL — never zero.",
-            "All imported USGS findings enter as needs_validation for human review.",
+            (
+                "Grouped strictly by (commodity, series_type); never mixes mine, "
+                "refinery, or plant series."
+            ),
+            (
+                "CY2023 production, CY2024 estimated production, CY2024 reserves, "
+                "and capacity stay separate."
+            ),
+            "Withheld (W), XX, NA, and em-dash tokens remain NULL — never zero.",
         ],
     )

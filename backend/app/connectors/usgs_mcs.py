@@ -83,9 +83,14 @@ class UsgsParsedRow:
     prod_2023_tonnes: float | None
     prod_2024_est: UsgsTokenResult
     prod_2024_est_tonnes: float | None
+    cap_2023: UsgsTokenResult
+    cap_2023_tonnes: float | None
+    cap_2024_est: UsgsTokenResult
+    cap_2024_est_tonnes: float | None
     reserves_2024: UsgsTokenResult
     reserves_2024_tonnes: float | None
     prod_notes: str
+    cap_notes: str
     reserve_notes: str
 
 
@@ -105,12 +110,15 @@ class UsgsFetchResult:
 def parse_usgs_numeric_token(
     raw_val: str | None,
     note_text: str | None = None,
+    *,
+    force_estimated: bool = False,
 ) -> UsgsTokenResult:
     """Parse USGS MCS numeric cell + notes without converting W/XX/NA to zero."""
     raw_clean = (raw_val or "").strip()
     note_clean = (note_text or "").strip()
     note_low = note_clean.casefold()
-    is_est = "estimated" in note_low or bool(re.search(r"\be\b", raw_clean.casefold()))
+    has_e_marker = bool(re.search(r"(?:\d\s*e\b|\be\b)", raw_clean.casefold()))
+    is_est = force_estimated or ("estimated" in note_low) or has_e_marker
 
     upper = raw_clean.upper()
     if upper == "W" or (not raw_clean and re.search(r"\bW\b", note_clean)):
@@ -184,13 +192,25 @@ def parse_usgs_mcs_csv(
             slug = re.sub(r"[^a-z0-9]+", "_", commodity.casefold()).strip("_")
 
         unit_meas = row.get("UNIT_MEAS", "").strip()
+        series_type = row.get("TYPE", "").strip()
+        series_est = "estimated" in series_type.casefold()
         prod_notes = row.get("PROD_NOTES", "").strip()
+        cap_notes = row.get("CAP_NOTES", "").strip()
         res_notes = row.get("RESERVE_NOTES", "").strip()
 
-        prod_2023 = parse_usgs_numeric_token(row.get("PROD_2023"), prod_notes)
+        prod_2023 = parse_usgs_numeric_token(
+            row.get("PROD_2023"), prod_notes, force_estimated=series_est
+        )
         prod_2024_est = parse_usgs_numeric_token(
             row.get("PROD_EST_ 2024") or row.get("PROD_EST_2024"),
             prod_notes,
+            force_estimated=True,
+        )
+        cap_2023 = parse_usgs_numeric_token(row.get("CAP_2023"), cap_notes)
+        cap_2024_est = parse_usgs_numeric_token(
+            row.get("CAP_EST_ 2024") or row.get("CAP_EST_2024"),
+            cap_notes,
+            force_estimated=True,
         )
         reserves_2024 = parse_usgs_numeric_token(
             row.get("RESERVES_2024") or row.get("RESERVES"),
@@ -203,15 +223,20 @@ def parse_usgs_mcs_csv(
                 commodity=commodity,
                 mineral_slug=slug,
                 country=row.get("COUNTRY", "").strip(),
-                series_type=row.get("TYPE", "").strip(),
+                series_type=series_type,
                 raw_unit=unit_meas,
                 prod_2023=prod_2023,
                 prod_2023_tonnes=normalize_usgs_unit_to_tonnes(prod_2023.value, unit_meas),
                 prod_2024_est=prod_2024_est,
                 prod_2024_est_tonnes=normalize_usgs_unit_to_tonnes(prod_2024_est.value, unit_meas),
+                cap_2023=cap_2023,
+                cap_2023_tonnes=normalize_usgs_unit_to_tonnes(cap_2023.value, unit_meas),
+                cap_2024_est=cap_2024_est,
+                cap_2024_est_tonnes=normalize_usgs_unit_to_tonnes(cap_2024_est.value, unit_meas),
                 reserves_2024=reserves_2024,
                 reserves_2024_tonnes=normalize_usgs_unit_to_tonnes(reserves_2024.value, unit_meas),
                 prod_notes=prod_notes,
+                cap_notes=cap_notes,
                 reserve_notes=res_notes,
             )
         )

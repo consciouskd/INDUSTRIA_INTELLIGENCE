@@ -977,11 +977,16 @@ export interface UsgsSyncResponse {
 export interface MineralSupplyMatrixItem {
   mineral_slug: string;
   commodity_name: string;
+  series_type: string;
   world_production_2023_t: number | null;
+  world_production_2024_est_t: number | null;
   world_reserves_2024_t: number | null;
+  world_capacity_2023_t: number | null;
+  world_capacity_2024_est_t: number | null;
   top_producer_country: string | null;
   top_producer_share_pct: number | null;
   india_production_2023_t: number | null;
+  india_production_2024_est_t: number | null;
   india_reserves_2024_t: number | null;
   withheld_or_na_count: number;
   total_findings_count: number;

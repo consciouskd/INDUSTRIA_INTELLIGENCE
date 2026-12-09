@@ -1329,15 +1329,20 @@ class UsgsSyncResponse(BaseModel):
 
 
 class MineralSupplyMatrixItemSchema(BaseModel):
-    """Per-mineral summary separating global production, reserves, India output & HS imports."""
+    """Per-mineral & production-type summary separating actual, est, reserves & capacity."""
 
     mineral_slug: str
     commodity_name: str
+    series_type: str
     world_production_2023_t: float | None = None
+    world_production_2024_est_t: float | None = None
     world_reserves_2024_t: float | None = None
+    world_capacity_2023_t: float | None = None
+    world_capacity_2024_est_t: float | None = None
     top_producer_country: str | None = None
     top_producer_share_pct: float | None = None
     india_production_2023_t: float | None = None
+    india_production_2024_est_t: float | None = None
     india_reserves_2024_t: float | None = None
     withheld_or_na_count: int = 0
     total_findings_count: int = 0

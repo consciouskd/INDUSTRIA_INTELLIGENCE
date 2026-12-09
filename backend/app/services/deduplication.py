@@ -69,14 +69,42 @@ def detect_workspace_duplicates(
     for i, (f1, s1) in enumerate(finding_rows):
         t1 = _tokens(f"{f1.title}")
         e1 = set(f1.entity_ids)
+        g1 = (f1.geography or "").strip().casefold()
         for f2, s2 in finding_rows[i + 1 :]:
             pair_key = (f1.finding_id, f2.finding_id)
             if pair_key in seen_finding_pairs:
                 continue
 
+            # Distinct conflicting numerical measurements (e.g. 88% vs 74%) must stay side-by-side
+            has_conflict_link = any(
+                c.get("conflicting_finding_id") == f2.finding_id for c in f1.conflicts_json
+            )
+
             # Findings explicitly pinned to disjoint canonical entities are distinct corridors
             e2 = set(f2.entity_ids)
-            if e1 and e2 and e1.isdisjoint(e2):
+            if not has_conflict_link and e1 and e2 and e1.isdisjoint(e2):
+                continue
+
+            # Findings with disjoint geographies (e.g. Chile vs China) or periods are distinct
+            g2 = (f2.geography or "").strip().casefold()
+            if not has_conflict_link and g1 and g2 and g1 != g2:
+                continue
+            if not has_conflict_link and f1.period and f2.period and f1.period != f2.period:
+                continue
+            # Structured datasets (e.g. USGS CSV) emit distinct series/categories per row
+            if (
+                not has_conflict_link
+                and f1.source_id == f2.source_id
+                and (
+                    f1.category != f2.category
+                    or f1.claim_type != f2.claim_type
+                    or (
+                        f1.evidence_excerpt_or_location
+                        and f2.evidence_excerpt_or_location
+                        and f1.evidence_excerpt_or_location != f2.evidence_excerpt_or_location
+                    )
+                )
+            ):
                 continue
 
             reasons: list[str] = []
@@ -95,10 +123,6 @@ def detect_workspace_duplicates(
             if sim >= 0.50:
                 reasons.append(f"high_claim_token_overlap ({sim:.2f})")
 
-            # Distinct conflicting numerical measurements (e.g. 88% vs 74%) must stay side-by-side
-            has_conflict_link = any(
-                c.get("conflicting_finding_id") == f2.finding_id for c in f1.conflicts_json
-            )
             if not reasons and not has_conflict_link:
                 continue
 

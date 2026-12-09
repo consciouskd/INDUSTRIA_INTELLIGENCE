@@ -46,6 +46,18 @@
 
 ---
 
-## 4. Remaining Scope (Deferred by Design)
+## 4. Milestone 6.1.1 Analytical Corrections Addendum
+
+Following the Milestone 6.1 baseline above (`277` findings, `11` mineral-level rows), **Milestone 6.1.1** ([milestone_6_1_1_analytical_corrections.md](file:///c:/Users/keyur/Desktop/INDUSTRIA_INTELLIGENCE/docs/reports/milestone_6_1_1_analytical_corrections.md)) applied four analytical corrections and a deduplication performance fix without any schema migration:
+
+- **2024 Estimated Production (`PROD_EST_ 2024`):** Persisted as separate `critical_mineral_production` (`period="CY2024"`, `claim_type="estimate"`) findings (`175` rows) without overwriting `CY2023` (`175` rows).
+- **USGS `TYPE` Series Separation:** Matrix aggregation now groups strictly by `(mineral_slug, series_type)` across **`14`** distinct series (separating Copper Mine vs. Refinery production and Silicon Ferrosilicon vs. Silicon Metal plant production).
+- **Estimate Marker (`5260e`) Fix:** `parse_usgs_numeric_token` detects attached `e` suffixes with or without `PROD_NOTES` while preserving raw tokens.
+- **Capacity Coverage (`CAP_2023` & `CAP_EST_ 2024`):** Persisted as separate `critical_mineral_capacity` findings (`14` `CY2023` + `14` `CY2024` rows, e.g., Aluminum `78,300,000 t` / `78,400,000 t`).
+- **Updated Live PostgreSQL Totals:** **`493` idempotent findings** (`run1=493`, `run2=493`, `0` duplicates), `19` withheld tokens kept `NULL`, `78/78` pytest + `ruff` + `tsc` + `eslint` + `next build` + live `/observatory` browser walkthrough passed.
+
+---
+
+## 5. Remaining Scope (Deferred by Design)
 - `Graphite (natural)` did not match `MCS2025_World_Data.csv` exact `COMMODITY` naming/formatting in this pass (`11` of `12` target minerals ingested).
 - Indian domestic datasets (IBM Indian Minerals Yearbook, GSI NGDR, NCMM/KABIL) and upstream HS additions (`26030000`, `26040000`, `26050000`, etc.) remain deferred to subsequent Agent 6 milestones.

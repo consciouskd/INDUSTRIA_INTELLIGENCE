@@ -1056,10 +1056,11 @@ export default function AgentObservatoryPage() {
                   <table className="w-full border-collapse text-left text-xs">
                     <thead>
                       <tr className="border-b border-[var(--border-hairline)] bg-[var(--bg-subtle)] text-[var(--text-muted)]">
-                        <th className="px-4 py-2.5 font-medium">Mineral</th>
-                        <th className="px-4 py-2.5 font-medium">World Prod 2023 (t)</th>
+                        <th className="px-4 py-2.5 font-medium">Mineral &amp; USGS Series (TYPE)</th>
+                        <th className="px-4 py-2.5 font-medium">World Prod 2023 / 2024 Est (t)</th>
                         <th className="px-4 py-2.5 font-medium">World Reserves 2024 (t)</th>
-                        <th className="px-4 py-2.5 font-medium">Top Producer</th>
+                        <th className="px-4 py-2.5 font-medium">Capacity 2023 / 2024 Est (t)</th>
+                        <th className="px-4 py-2.5 font-medium">Top Producer (Same TYPE)</th>
                         <th className="px-4 py-2.5 font-medium">India Prod / Reserves</th>
                         <th className="px-4 py-2.5 font-medium">Withheld (W/XX)</th>
                         <th className="px-4 py-2.5 font-medium">India CY24 HS Imports</th>
@@ -1068,24 +1069,50 @@ export default function AgentObservatoryPage() {
                     </thead>
                     <tbody className="divide-y divide-[var(--border-hairline)]">
                       {state.mineralsMatrix.items.map((item) => (
-                        <tr key={item.mineral_slug}>
+                        <tr key={`${item.mineral_slug}-${item.series_type}`}>
                           <td className="px-4 py-3">
                             <div className="font-semibold text-[var(--text-primary)]">
                               {item.commodity_name}
+                            </div>
+                            <div className="text-[11px] text-[var(--text-secondary)]">
+                              {item.series_type}
                             </div>
                             <div className="font-mono text-[10px] text-[var(--text-muted)]">
                               HS: {item.linked_hs_codes.join(", ") || "upstream_pending"}
                             </div>
                           </td>
-                          <td className="px-4 py-3 font-mono">
-                            {item.world_production_2023_t !== null
-                              ? item.world_production_2023_t.toLocaleString("en-US")
-                              : "unknown"}
+                          <td className="px-4 py-3 font-mono text-[11px]">
+                            <div>
+                              2023:{" "}
+                              {item.world_production_2023_t !== null
+                                ? item.world_production_2023_t.toLocaleString("en-US")
+                                : "unknown"}
+                            </div>
+                            <div className="text-[var(--text-muted)]">
+                              2024e:{" "}
+                              {item.world_production_2024_est_t !== null
+                                ? item.world_production_2024_est_t.toLocaleString("en-US")
+                                : "unknown"}
+                            </div>
                           </td>
                           <td className="px-4 py-3 font-mono">
                             {item.world_reserves_2024_t !== null
                               ? item.world_reserves_2024_t.toLocaleString("en-US")
                               : "unknown"}
+                          </td>
+                          <td className="px-4 py-3 font-mono text-[11px]">
+                            <div>
+                              2023:{" "}
+                              {item.world_capacity_2023_t !== null
+                                ? item.world_capacity_2023_t.toLocaleString("en-US")
+                                : "n/a"}
+                            </div>
+                            <div className="text-[var(--text-muted)]">
+                              2024e:{" "}
+                              {item.world_capacity_2024_est_t !== null
+                                ? item.world_capacity_2024_est_t.toLocaleString("en-US")
+                                : "n/a"}
+                            </div>
                           </td>
                           <td className="px-4 py-3">
                             {item.top_producer_country ? (

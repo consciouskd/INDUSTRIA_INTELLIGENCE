@@ -102,6 +102,39 @@ _DEFAULT_REGISTRY_SPECS: tuple[dict[str, Any], ...] = (
         ),
     },
     {
+        "source_key": "src-reg-ibm-myb",
+        "display_name": "IBM Indian Minerals Yearbook (IMYB)",
+        "domain": "minerals",
+        "authority": "Indian Bureau of Mines, Ministry of Mines, Govt. of India",
+        "base_url": "https://ibm.gov.in/IBMPortal/pages/Indian_Minerals_Yearbook",
+        "access_mechanism": "document_parse",
+        "license_classification": "open_public",
+        "auth_env_var": None,
+        "cadence": "annual",
+        "rate_limit_spec": "Public PDF volumes (Vol. I–III) behind portal disclaimer; no API",
+        "access_restriction_note": (
+            "IMPORT_BASED: Official IMYB PDFs (FY reporting, ~12-18 mo lag). Preserve page/table "
+            "provenance, FY period, ore vs. contained-metal basis, and send scanned/low-confidence "
+            "extractions to manual review."
+        ),
+    },
+    {
+        "source_key": "src-reg-ibm-nmi",
+        "display_name": "IBM National Mineral Inventory (NMI — UNFC)",
+        "domain": "minerals",
+        "authority": "Indian Bureau of Mines, Ministry of Mines, Govt. of India",
+        "base_url": "https://ibm.gov.in/IBMPortal/pages/national_mineral_inventory_details",
+        "access_mechanism": "document_parse",
+        "license_classification": "open_public",
+        "auth_env_var": None,
+        "cadence": "annual",
+        "rate_limit_spec": "Quinquennial baseline PDFs (as on 01.04.2020) & IMYB UNFC tables",
+        "access_restriction_note": (
+            "IMPORT_BASED: Quinquennial UNFC inventory (111/121/122 Reserves vs. 211-334 "
+            "Remaining Resources). Never equate G1/G2 resources with reserves without E1+F1."
+        ),
+    },
+    {
         "source_key": "src-reg-cpcb-epr",
         "display_name": "CPCB Battery & E-Waste EPR Compliance Portals",
         "domain": "policy",

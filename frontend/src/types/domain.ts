@@ -1003,3 +1003,71 @@ export interface MineralSupplyMatrixResponse {
   items: MineralSupplyMatrixItem[];
   methodology_notes: string[];
 }
+
+export interface IbmSourceStatusItem {
+  source_key: "src-reg-ibm-myb" | "src-reg-ibm-nmi" | string;
+  display_name: string;
+  source_status: "IMPORT_BASED" | "LIVE_VERIFIED" | "FAILED" | "ADAPTER_ONLY";
+  last_sync_at: string | null;
+  last_sync_status: string;
+  reporting_periods: string[];
+  imported_records_count: number;
+  needs_validation_count: number;
+  validated_count: number;
+  extraction_warnings: string[];
+}
+
+export interface IbmFindingSummaryItem {
+  finding_id: string;
+  source_key: string;
+  mineral_slug: string;
+  mineral_label: string;
+  stage_category: string;
+  claim_type: string;
+  geography: string;
+  period: string;
+  value_text: string | null;
+  unit: string | null;
+  status: string;
+  evidence_excerpt_or_location: string;
+  limitations: string;
+  is_illustrative: boolean;
+}
+
+export interface IbmMineralsStatusResponse {
+  generated_at: string;
+  sources: IbmSourceStatusItem[];
+  total_ibm_findings: number;
+  needs_validation_count: number;
+  validated_count: number;
+  findings: IbmFindingSummaryItem[];
+  methodology_notes: string[];
+}
+
+export interface IbmIngestRequest {
+  source_key: "src-reg-ibm-myb" | "src-reg-ibm-nmi";
+  document_title: string;
+  source_url?: string;
+  publication_year?: number;
+  csv_text?: string;
+  xlsx_base64?: string;
+  pdf_base64?: string;
+}
+
+export interface IbmIngestResponse {
+  sync_run_id: string;
+  agent_run_id: string;
+  source_key: string;
+  source_id: string;
+  extraction_method: string;
+  extraction_status: "completed" | "partial" | "manual_review_required" | "failed";
+  content_hash: string;
+  document_changed: boolean;
+  rows_extracted: number;
+  rows_rejected: number;
+  findings_upserted: number;
+  manual_review_count: number;
+  warnings: string[];
+  rejected_reasons: string[];
+  is_illustrative: boolean;
+}

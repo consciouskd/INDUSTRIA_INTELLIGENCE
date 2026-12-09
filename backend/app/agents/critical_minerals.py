@@ -7,7 +7,9 @@ groups calculations strictly by (mineral, TYPE) and preserves W/XX/NA/em-dash as
 
 from __future__ import annotations
 
+import base64
 import hashlib
+import json
 import re
 import time
 from collections import defaultdict
@@ -16,6 +18,14 @@ from uuid import uuid4
 
 from sqlalchemy.orm import Session
 
+from app.connectors.ibm_minerals import (
+    IbmExtractionBundle,
+    IbmNormalizedRecord,
+    extract_ibm_pdf_bytes,
+    normalize_ibm_row,
+    parse_ibm_csv_text,
+    parse_ibm_xlsx_bytes,
+)
 from app.connectors.usgs_mcs import (
     USGS_MCS_2025_ITEM_ID,
     UsgsParsedRow,
@@ -26,11 +36,18 @@ from app.models.entities import (
     AgentRunRecordORM,
     AuditEventORM,
     EvidenceFindingORM,
+    ExternalSourceRegistryORM,
+    ExternalSyncRunORM,
     SourceRecordORM,
 )
 from app.schemas.domain import (
     CanonicalEntitySchema,
     EvidenceFindingSchema,
+    IbmFindingSummaryItem,
+    IbmIngestRequest,
+    IbmIngestResponse,
+    IbmMineralsStatusResponse,
+    IbmSourceStatusItem,
     MineralSupplyMatrixItemSchema,
     MineralSupplyMatrixResponse,
     SourceRecordSchema,
@@ -652,5 +669,444 @@ def build_critical_minerals_matrix(db: Session) -> MineralSupplyMatrixResponse:
                 "and capacity stay separate."
             ),
             "Withheld (W), XX, NA, and em-dash tokens remain NULL — never zero.",
+        ],
+    )
+
+
+def _ibm_bundle_from_request(payload: IbmIngestRequest) -> IbmExtractionBundle:
+    if payload.csv_text is not None:
+        return parse_ibm_csv_text(
+            csv_text=payload.csv_text,
+            source_key=payload.source_key,
+            document_title=payload.document_title,
+            source_url=payload.source_url,
+            publication_year=payload.publication_year,
+        )
+    if payload.xlsx_base64 is not None:
+        raw_bytes = base64.b64decode(payload.xlsx_base64)
+        return parse_ibm_xlsx_bytes(
+            xlsx_bytes=raw_bytes,
+            source_key=payload.source_key,
+            document_title=payload.document_title,
+            source_url=payload.source_url,
+            publication_year=payload.publication_year,
+        )
+    if payload.pdf_base64 is not None:
+        raw_bytes = base64.b64decode(payload.pdf_base64)
+        return extract_ibm_pdf_bytes(
+            pdf_bytes=raw_bytes,
+            source_key=payload.source_key,
+            document_title=payload.document_title,
+            source_url=payload.source_url,
+            publication_year=payload.publication_year,
+        )
+    raw_json = json.dumps([r.model_dump() for r in payload.rows], sort_keys=True)
+    content_hash = f"sha256:{hashlib.sha256(raw_json.encode('utf-8')).hexdigest()}"
+    records: list[IbmNormalizedRecord] = []
+    rejected: list[dict[str, object]] = []
+    warnings: list[str] = []
+    for idx, row_in in enumerate(payload.rows, start=1):
+        norm, err = normalize_ibm_row(
+            row_in.model_dump(),
+            default_source_key=payload.source_key,
+            extraction_method="structured_json",
+        )
+        if err is not None:
+            rejected.append(err)
+            warnings.append(f"Row {idx} rejected: {err['reason']}")
+        elif norm is not None:
+            records.append(norm)
+            warnings.extend(norm.warnings)
+
+    status = "completed"
+    if not records and rejected:
+        status = "failed"
+    elif rejected or any(r.manual_review_required for r in records):
+        status = "partial"
+
+    return IbmExtractionBundle(
+        source_key=payload.source_key,
+        document_title=payload.document_title,
+        source_url=payload.source_url,
+        publication_year=payload.publication_year,
+        extraction_method="structured_json",
+        content_hash=content_hash,
+        records=records,
+        warnings=list(dict.fromkeys(warnings)),
+        rejected_rows=rejected,
+        extraction_status=status,
+    )
+
+
+def ingest_ibm_mineral_document(
+    db: Session,
+    payload: IbmIngestRequest,
+) -> IbmIngestResponse:
+    """Ingest IBM IMYB or NMI records idempotently with UNFC & basis safeguards."""
+    started = datetime.now(UTC)
+    t0 = time.perf_counter()
+    ensure_registry_and_catalog_seeded(db)
+
+    bundle = _ibm_bundle_from_request(payload)
+    reg = db.get(ExternalSourceRegistryORM, payload.source_key)
+    prev_hash = (reg.cursor_state_json or {}).get("last_content_hash") if reg else None
+    doc_changed = bool(prev_hash and prev_hash != bundle.content_hash)
+
+    warnings = list(bundle.warnings)
+    if doc_changed:
+        warnings.append(
+            f"changed_document_detected: previous={prev_hash[:18]} new={bundle.content_hash[:18]}"
+        )
+
+    short_key = "myb" if payload.source_key == "src-reg-ibm-myb" else "nmi"
+    hash_frag = bundle.content_hash.replace("sha256:", "")[:12]
+    source_id = f"src-ibm-{short_key}-{hash_frag}"
+
+    pub_date = date(payload.publication_year or 2024, 12, 31)
+    if payload.publication_date:
+        try:
+            pub_date = date.fromisoformat(payload.publication_date)
+        except ValueError:
+            warnings.append(
+                f"Invalid publication_date '{payload.publication_date}'; used fallback {pub_date}."
+            )
+
+    if db.get(SourceRecordORM, source_id) is None:
+        _upsert_source(
+            db,
+            SourceRecordSchema(
+                source_id=source_id,
+                title=f"{payload.document_title} [{payload.source_key}]",
+                publisher="Indian Bureau of Mines (Ministry of Mines, Govt. of India)",
+                source_type="official_report",
+                source_url=payload.source_url,
+                canonical_url=f"{payload.source_url}#sha256={hash_frag}",
+                publication_date=pub_date,
+                retrieved_at=started,
+                language="en",
+                content_hash=bundle.content_hash,
+                license_note=(
+                    "Official IBM public publication (IMPORT_BASED document_parse). "
+                    "Attribution & bounded excerpt metadata preserved."
+                ),
+                reliability_score=0.90,
+                freshness_status="fresh",
+                is_illustrative=False,
+            ),
+        )
+
+    findings_upserted = 0
+    manual_review_count = 0
+    for rec in bundle.records:
+        if rec.manual_review_required:
+            manual_review_count += 1
+        _upsert_canonical_entity(
+            db,
+            CanonicalEntitySchema(
+                entity_id=rec.entity_id,
+                entity_type="material",
+                canonical_name=rec.mineral_label,
+                aliases=[rec.mineral_slug, rec.mineral_label],
+                metadata={
+                    "corridor": "corridor_critical_minerals",
+                    "indian_ibm_tracked": True,
+                },
+            ),
+        )
+
+        geo_slug = _slugify(rec.geography)[:16] or "india"
+        period_slug = _slugify(rec.period)[:18] or "unknown"
+        unfc_slug = _slugify(rec.unfc_code or "nounfc")
+        basis_slug = _slugify(rec.material_basis)[:12]
+        finding_id = (
+            f"find-ibm-{short_key}-{rec.mineral_slug}-{_slugify(rec.stage)[:14]}-"
+            f"{geo_slug}-{period_slug}-{unfc_slug}-{basis_slug}"
+        )[:118]
+
+        val_text = (
+            str(rec.normalized_value_tonnes)
+            if rec.normalized_value_tonnes is not None
+            else (rec.raw_value_text if rec.raw_value_text and not rec.warnings else None)
+        )
+        # Ensure suppressed/missing never masquerade as "0"
+        if rec.normalized_value_tonnes is None and rec.raw_value_text.casefold() in {
+            "",
+            "w",
+            "withheld",
+            "xx",
+            "na",
+            "n.a.",
+            "n/a",
+            "suppressed",
+            "-",
+            "--",
+            "—",
+        }:
+            val_text = None
+
+        unfc_label = rec.unfc_code or "/".join(
+            x for x in (rec.unfc_e, rec.unfc_f, rec.unfc_g) if x
+        )
+        loc_parts = [
+            f"doc='{payload.document_title}'",
+            f"pub_year={payload.publication_year}",
+            f"page={rec.page_number if rec.page_number is not None else 'n/a'}",
+            f"table='{rec.table_identifier or 'n/a'}'",
+            f"method={rec.extraction_method}",
+            f"raw_period='{rec.raw_period}'",
+            f"basis={rec.material_basis}",
+            f"raw_value='{rec.raw_value_text}'",
+            f"raw_unit='{rec.raw_unit or 'n/a'}'",
+        ]
+        if unfc_label:
+            loc_parts.append(f"unfc='{unfc_label}'")
+
+        lim_parts = [
+            f"stage={rec.stage}",
+            f"period_type={rec.period_type}",
+            f"basis={rec.material_basis}",
+            "Keep Indian FY separate from USGS CY; keep ore_tonnes separate from contained_metal.",
+        ]
+        if rec.warnings:
+            lim_parts.extend(rec.warnings)
+
+        conf = 0.55 if rec.manual_review_required else 0.85
+        source_title = f"{payload.document_title} [{payload.source_key}]"
+        publisher = "Indian Bureau of Mines (Ministry of Mines, Govt. of India)"
+        _upsert_finding(
+            db,
+            EvidenceFindingSchema(
+                finding_id=finding_id,
+                agent_id=AGENT_ID,
+                run_id=f"ibm-{hash_frag}",
+                opportunity_id=None,
+                title=(
+                    f"IBM {short_key.upper()}: {rec.mineral_label} {rec.stage} "
+                    f"({rec.geography}, {rec.period})"
+                ),
+                summary=(
+                    f"Indian {rec.stage.replace('_', ' ')} for {rec.mineral_label} in "
+                    f"{rec.geography} ({rec.period}, basis={rec.material_basis})."
+                ),
+                category=rec.category,
+                geography=rec.geography,
+                entity_ids=[rec.entity_id],
+                claim_type=rec.claim_type,  # type: ignore[arg-type]
+                claim=(
+                    f"{rec.mineral_label} {rec.stage} in {rec.geography} ({rec.period}): "
+                    f"raw='{rec.raw_value_text or 'NULL'}' {rec.raw_unit or ''}"
+                ).strip(),
+                value_text=val_text,
+                unit=rec.normalized_unit or rec.raw_unit,
+                period=rec.period,
+                event_date=rec.as_on_date,
+                source_id=source_id,
+                source_url=payload.source_url,
+                source_title=source_title,
+                publisher=publisher,
+                retrieved_at=started,
+                evidence_excerpt_or_location="; ".join(loc_parts),
+                source_quality="Official IBM publication (IMPORT_BASED; human validation required)",
+                confidence_score=conf,
+                confidence_rationale=(
+                    "Flagged for manual review due to extraction/UNFC/period warning."
+                    if rec.manual_review_required
+                    else "Extracted from IBM document with UNFC & basis metadata; awaits review."
+                ),
+                limitations=" | ".join(lim_parts),
+                conflicts=[],
+                next_validation_step=(
+                    "Verify UNFC code, raw table value, and basis against original IBM PDF page "
+                    "via /api/v1/findings/{finding_id}/review."
+                ),
+                status="needs_validation",
+                is_illustrative=False,
+            ),
+        )
+        findings_upserted += 1
+
+    sync_status = "completed"
+    if bundle.extraction_status in {"failed", "manual_review_required"} and findings_upserted == 0:
+        sync_status = "failed"
+    elif bundle.extraction_status == "partial" or bundle.rejected_rows or manual_review_count > 0:
+        sync_status = "partial"
+
+    sync_run = record_external_sync_run(
+        db,
+        source_key=payload.source_key,
+        endpoint_or_file=payload.document_title,
+        access_mechanism="document_parse",
+        query_params={
+            "source_key": payload.source_key,
+            "extraction_method": bundle.extraction_method,
+            "publication_year": str(payload.publication_year or ""),
+        },
+        content_hash=bundle.content_hash,
+        records_fetched=len(bundle.records) + len(bundle.rejected_rows),
+        records_upserted=findings_upserted,
+        warnings=warnings,
+        status=sync_status,
+        error_message=(
+            "; ".join(r.get("reason", "extraction_failed") for r in bundle.rejected_rows[:3])
+            if sync_status == "failed"
+            else None
+        ),
+        cursor_updates={
+            "last_content_hash": bundle.content_hash,
+            "last_document_title": payload.document_title,
+        },
+        started_at=started,
+        finished_at=datetime.now(UTC),
+    )
+
+    agent_run_id = f"run-ibm-{uuid4().hex[:8]}"
+    audit_id = f"audit-ibm-{uuid4().hex[:8]}"
+    finished = datetime.now(UTC)
+    db.add(
+        AgentRunRecordORM(
+            run_id=agent_run_id,
+            agent_id=AGENT_ID,
+            agent_name="Agent 6: Critical Minerals & Materials Intelligence (IBM 6.2A)",
+            charter_summary="Controlled IBM IMYB/NMI ingestion with UNFC & basis safeguards.",
+            status="completed" if findings_upserted > 0 else "failed",
+            started_at=started,
+            finished_at=finished,
+            duration_ms=max(1, int((time.perf_counter() - t0) * 1000)),
+            provider_used="deterministic_ibm_parser",
+            source_mode="ibm_document_import",
+            observations_ingested=len(bundle.records),
+            findings_emitted=findings_upserted,
+            warnings_json=warnings,
+            audit_event_id=audit_id,
+            is_illustrative=False,
+        )
+    )
+    db.add(
+        AuditEventORM(
+            event_id=audit_id,
+            entity_type="agent_run",
+            entity_id=agent_run_id,
+            action="ibm_mineral_ingestion",
+            actor="agent_6_ibm_importer",
+            detail=(
+                f"IBM {short_key.upper()} import ({bundle.extraction_method}): "
+                f"source_id={source_id}, upserted={findings_upserted}, "
+                f"rejected={len(bundle.rejected_rows)}, manual_review={manual_review_count}, "
+                f"doc_changed={doc_changed}"
+            ),
+            created_at=finished,
+        )
+    )
+    db.commit()
+
+    return IbmIngestResponse(
+        sync_run_id=sync_run.sync_run_id,
+        agent_run_id=agent_run_id,
+        source_key=payload.source_key,
+        source_id=source_id,
+        extraction_method=bundle.extraction_method,
+        extraction_status=bundle.extraction_status,  # type: ignore[arg-type]
+        content_hash=bundle.content_hash,
+        document_changed=doc_changed,
+        rows_extracted=len(bundle.records),
+        rows_rejected=len(bundle.rejected_rows),
+        findings_upserted=findings_upserted,
+        manual_review_count=manual_review_count,
+        warnings=warnings,
+        rejected_reasons=[str(r.get("reason", "")) for r in bundle.rejected_rows],
+        is_illustrative=False,
+    )
+
+
+def build_ibm_minerals_status(db: Session) -> IbmMineralsStatusResponse:
+    """Return Agent 6.2A IBM IMYB & NMI source status, validation counts, and Indian findings."""
+    ensure_registry_and_catalog_seeded(db)
+    ibm_keys = ["src-reg-ibm-myb", "src-reg-ibm-nmi"]
+    regs = (
+        db.query(ExternalSourceRegistryORM)
+        .filter(ExternalSourceRegistryORM.source_key.in_(ibm_keys))
+        .all()
+    )
+    runs = (
+        db.query(ExternalSyncRunORM)
+        .filter(ExternalSyncRunORM.source_key.in_(ibm_keys))
+        .order_by(ExternalSyncRunORM.started_at.desc())
+        .all()
+    )
+    ibm_findings = (
+        db.query(EvidenceFindingORM)
+        .filter(EvidenceFindingORM.finding_id.like("find-ibm-%"))
+        .order_by(EvidenceFindingORM.finding_id.asc())
+        .all()
+    )
+
+    source_items: list[IbmSourceStatusItem] = []
+    for reg in sorted(regs, key=lambda r: r.source_key):
+        short_prefix = "find-ibm-myb-" if reg.source_key == "src-reg-ibm-myb" else "find-ibm-nmi-"
+        scoped = [f for f in ibm_findings if f.finding_id.startswith(short_prefix)]
+        periods = sorted({f.period for f in scoped if f.period})
+        key_runs = [r for r in runs if r.source_key == reg.source_key]
+        latest_warnings = key_runs[0].warnings_json if key_runs else []
+
+        # IMPORT_BASED unless explicitly elevated; document_parse never auto-claims LIVE_VERIFIED
+        src_status = "FAILED" if reg.last_sync_status == "failed" else "IMPORT_BASED"
+        source_items.append(
+            IbmSourceStatusItem(
+                source_key=reg.source_key,
+                display_name=reg.display_name,
+                source_status=src_status,  # type: ignore[arg-type]
+                last_sync_at=reg.last_sync_at,
+                last_sync_status=reg.last_sync_status,
+                reporting_periods=periods,
+                imported_records_count=len(scoped),
+                needs_validation_count=sum(1 for f in scoped if f.status == "needs_validation"),
+                validated_count=sum(1 for f in scoped if f.status == "validated"),
+                extraction_warnings=list(latest_warnings or []),
+            )
+        )
+
+    finding_items = [
+        IbmFindingSummaryItem(
+            finding_id=f.finding_id,
+            source_key=(
+                "src-reg-ibm-myb"
+                if f.finding_id.startswith("find-ibm-myb-")
+                else "src-reg-ibm-nmi"
+            ),
+            mineral_slug=(
+                f.entity_ids[0].replace("ent-mat-usgs-", "") if f.entity_ids else "unknown"
+            ),
+            mineral_label=(
+                f.title.split(":")[1].strip().split(" ")[0] if ":" in f.title else f.title
+            ),
+            stage_category=f.category,
+            claim_type=f.claim_type,
+            geography=f.geography,
+            period=f.period or "unknown",
+            value_text=f.value_text,
+            unit=f.unit,
+            status=f.status,
+            evidence_excerpt_or_location=f.evidence_excerpt_or_location,
+            limitations=f.limitations,
+            is_illustrative=f.is_illustrative,
+        )
+        for f in ibm_findings
+    ]
+
+    return IbmMineralsStatusResponse(
+        generated_at=datetime.now(UTC),
+        sources=source_items,
+        total_ibm_findings=len(ibm_findings),
+        needs_validation_count=sum(1 for f in ibm_findings if f.status == "needs_validation"),
+        validated_count=sum(1 for f in ibm_findings if f.status == "validated"),
+        findings=finding_items,
+        methodology_notes=[
+            "IBM IMYB & NMI remain IMPORT_BASED (document_parse); never conflated with LIVE APIs.",
+            "Indian FY (Apr-Mar) and NMI as-on dates stay separate from USGS CY series.",
+            "UNFC 111/121/122 Reserves stay separate from 211-334 Remaining Resources.",
+            (
+                "ore_tonnes and contained_metal_tonnes never combine without "
+                "validated grade conversion."
+            ),
         ],
     )

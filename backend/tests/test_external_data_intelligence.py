@@ -218,11 +218,13 @@ def test_alembic_0006_registry_catalog_and_analytics_api(tmp_path: Path) -> None
             reg = client.get("/api/v1/sources/registry")
             assert reg.status_code == 200
             reg_items = reg.json()
-            assert len(reg_items) == 13
+            assert len(reg_items) == 15
             by_key = {item["source_key"]: item for item in reg_items}
             assert by_key["src-reg-tradestat"]["access_mechanism"] == "manual_import"
             assert by_key["src-reg-cpcb-epr"]["license_classification"] == "restricted_portal"
             assert by_key["src-reg-usgs-mcs"]["access_mechanism"] == "official_download"
+            assert by_key["src-reg-ibm-myb"]["access_mechanism"] == "document_parse"
+            assert by_key["src-reg-ibm-nmi"]["access_mechanism"] == "document_parse"
 
             cat = client.get("/api/v1/trade/catalog")
             assert cat.status_code == 200

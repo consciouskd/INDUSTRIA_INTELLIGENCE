@@ -427,3 +427,20 @@ export function syncUsgsMinerals(payload: UsgsSyncRequest = {}): Promise<UsgsSyn
 export function fetchMineralsMatrix(): Promise<MineralSupplyMatrixResponse> {
   return apiGet<MineralSupplyMatrixResponse>("/api/v1/minerals/matrix");
 }
+
+export function fetchIbmMineralsStatus(): Promise<
+  import("@/types/domain").IbmMineralsStatusResponse
+> {
+  return apiGet<import("@/types/domain").IbmMineralsStatusResponse>(
+    "/api/v1/minerals/india-status"
+  );
+}
+
+export function importIbmMinerals(
+  payload: import("@/types/domain").IbmIngestRequest
+): Promise<import("@/types/domain").IbmIngestResponse> {
+  return apiPost<
+    import("@/types/domain").IbmIngestRequest,
+    import("@/types/domain").IbmIngestResponse
+  >("/api/v1/ingestion/minerals/ibm-import", payload);
+}

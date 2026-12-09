@@ -690,6 +690,7 @@ class AgentRunRecordSchema(BaseModel):
         "openalex_live",
         "curated_manufacturing_corpus",
         "usgs_mcs_live",
+        "ibm_document_import",
     ]
     observations_ingested: int
     findings_emitted: int
@@ -1359,4 +1360,120 @@ class MineralSupplyMatrixResponse(BaseModel):
     mineral_count: int
     total_findings: int
     items: list[MineralSupplyMatrixItemSchema] = Field(default_factory=list)
+    methodology_notes: list[str] = Field(default_factory=list)
+
+
+class IbmMineralRowInput(BaseModel):
+    """Structured IBM IMYB or NMI mineral observation row."""
+
+    mineral: str = Field(min_length=1, max_length=120)
+    stage: Literal[
+        "occurrence",
+        "exploration_resource",
+        "classified_resource",
+        "recoverable_reserve",
+        "mine_production",
+        "installed_capacity",
+        "announced_capacity",
+        "commercial_output",
+    ]
+    geography: str = Field(default="India", max_length=120)
+    reporting_period: str = Field(min_length=2, max_length=64)
+    value: str | float | int | None = None
+    unit: str | None = Field(default=None, max_length=64)
+    material_basis: Literal[
+        "ore_tonnes",
+        "contained_metal_tonnes",
+        "concentrate_tonnes",
+        "unspecified",
+    ] = "unspecified"
+    unfc_code: str | None = Field(default=None, max_length=16)
+    unfc_e: str | None = Field(default=None, max_length=8)
+    unfc_f: str | None = Field(default=None, max_length=8)
+    unfc_g: str | None = Field(default=None, max_length=8)
+    page_number: int | None = Field(default=None, ge=1)
+    table_identifier: str | None = Field(default=None, max_length=160)
+
+
+class IbmIngestRequest(BaseModel):
+    """Controlled IBM IMYB / NMI ingestion request (CSV, XLSX base64, PDF base64, or rows)."""
+
+    source_key: Literal["src-reg-ibm-myb", "src-reg-ibm-nmi"] = "src-reg-ibm-myb"
+    document_title: str = Field(min_length=3, max_length=280)
+    source_url: str = Field(
+        default="https://ibm.gov.in/IBMPortal/pages/Indian_Minerals_Yearbook",
+        min_length=8,
+        max_length=500,
+    )
+    publication_year: int | None = Field(default=2024, ge=1990, le=2035)
+    publication_date: str | None = Field(default=None, max_length=32)
+    csv_text: str | None = Field(default=None, max_length=500000)
+    xlsx_base64: str | None = Field(default=None, max_length=2000000)
+    pdf_base64: str | None = Field(default=None, max_length=4000000)
+    rows: list[IbmMineralRowInput] = Field(default_factory=list)
+
+
+class IbmIngestResponse(BaseModel):
+    """Telemetry from controlled idempotent IBM IMYB/NMI ingestion."""
+
+    sync_run_id: str
+    agent_run_id: str
+    source_key: str
+    source_id: str
+    extraction_method: str
+    extraction_status: Literal["completed", "partial", "manual_review_required", "failed"]
+    content_hash: str
+    document_changed: bool = False
+    rows_extracted: int
+    rows_rejected: int
+    findings_upserted: int
+    manual_review_count: int
+    warnings: list[str] = Field(default_factory=list)
+    rejected_reasons: list[str] = Field(default_factory=list)
+    is_illustrative: bool = False
+
+
+class IbmSourceStatusItem(BaseModel):
+    """Operational status for an IBM registered source (IMYB or NMI)."""
+
+    source_key: str
+    display_name: str
+    source_status: Literal["IMPORT_BASED", "LIVE_VERIFIED", "FAILED", "ADAPTER_ONLY"]
+    last_sync_at: datetime | None = None
+    last_sync_status: str
+    reporting_periods: list[str] = Field(default_factory=list)
+    imported_records_count: int = 0
+    needs_validation_count: int = 0
+    validated_count: int = 0
+    extraction_warnings: list[str] = Field(default_factory=list)
+
+
+class IbmFindingSummaryItem(BaseModel):
+    """Traceable IBM Indian mineral finding surfaced separately from USGS CY data."""
+
+    finding_id: str
+    source_key: str
+    mineral_slug: str
+    mineral_label: str
+    stage_category: str
+    claim_type: str
+    geography: str
+    period: str
+    value_text: str | None = None
+    unit: str | None = None
+    status: str
+    evidence_excerpt_or_location: str
+    limitations: str
+    is_illustrative: bool = False
+
+
+class IbmMineralsStatusResponse(BaseModel):
+    """Consolidated Agent 6.2A IBM Indian mineral ingestion & validation status."""
+
+    generated_at: datetime
+    sources: list[IbmSourceStatusItem] = Field(default_factory=list)
+    total_ibm_findings: int = 0
+    needs_validation_count: int = 0
+    validated_count: int = 0
+    findings: list[IbmFindingSummaryItem] = Field(default_factory=list)
     methodology_notes: list[str] = Field(default_factory=list)

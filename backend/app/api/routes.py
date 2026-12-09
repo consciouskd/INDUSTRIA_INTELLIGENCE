@@ -12,6 +12,8 @@ from app.agents.advanced_recycling import (
 )
 from app.agents.critical_minerals import (
     build_critical_minerals_matrix,
+    build_ibm_minerals_status,
+    ingest_ibm_mineral_document,
     sync_usgs_mineral_intelligence,
 )
 from app.agents.import_intelligence import (
@@ -52,6 +54,9 @@ from app.schemas.domain import (
     FindingReviewResponse,
     HsConcordanceItemSchema,
     HsConcordanceResolutionSchema,
+    IbmIngestRequest,
+    IbmIngestResponse,
+    IbmMineralsStatusResponse,
     ImportFlowResponse,
     ImportIntelligenceRunRequest,
     ManufacturingEvaluationResponse,
@@ -1019,3 +1024,27 @@ def post_sync_usgs_minerals(
 def get_critical_minerals_matrix(db: DbSession) -> MineralSupplyMatrixResponse:
     """Return Agent 6 USGS production/reserves & linked Agent 1 HS import summary."""
     return build_critical_minerals_matrix(db=db)
+
+
+@router.post(
+    "/api/v1/ingestion/minerals/ibm-import",
+    response_model=IbmIngestResponse,
+    status_code=201,
+    tags=["ingestion", "minerals", "agent-6"],
+)
+def post_import_ibm_minerals(
+    payload: IbmIngestRequest,
+    db: DbSession,
+) -> IbmIngestResponse:
+    """Controlled IBM IMYB/NMI ingestion (CSV, XLSX, PDF, or structured rows)."""
+    return ingest_ibm_mineral_document(db=db, payload=payload)
+
+
+@router.get(
+    "/api/v1/minerals/india-status",
+    response_model=IbmMineralsStatusResponse,
+    tags=["minerals", "agent-6"],
+)
+def get_ibm_minerals_status(db: DbSession) -> IbmMineralsStatusResponse:
+    """Return IBM IMYB & NMI source status, reporting periods, and Indian findings."""
+    return build_ibm_minerals_status(db=db)

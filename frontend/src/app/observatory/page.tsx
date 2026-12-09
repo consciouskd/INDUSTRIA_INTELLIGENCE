@@ -20,12 +20,14 @@ import { EmptyState, ErrorState, LoadingState } from "@/components/StateFeedback
 import {
   fetchAgentRuns,
   fetchFindings,
+  fetchIbmMineralsStatus,
   fetchMineralsMatrix,
   fetchPolicyRegulations,
   fetchSourceRegistry,
   fetchSources,
   fetchSyncRuns,
   fetchWorkspaceDuplicates,
+  importIbmMinerals,
   reviewFinding,
   reviewPolicyRegulation,
   runAdvancedRecyclingAgent,
@@ -42,6 +44,7 @@ import type {
   ExternalSourceRegistryItem,
   ExternalSyncRunItem,
   FindingStatus,
+  IbmMineralsStatusResponse,
   MineralSupplyMatrixResponse,
   PolicyAuthority,
   PolicyRegulationItem,
@@ -61,6 +64,7 @@ type ObservatoryState =
       syncRuns: ExternalSyncRunItem[];
       policies: PolicyRegulationItem[];
       mineralsMatrix: MineralSupplyMatrixResponse;
+      ibmStatus: IbmMineralsStatusResponse;
     }
   | { kind: "error"; message: string };
 
@@ -99,6 +103,10 @@ export default function AgentObservatoryPage() {
   const [authorityFilter, setAuthorityFilter] = useState<"all" | PolicyAuthority>("all");
   const [submittingPolicyId, setSubmittingPolicyId] = useState<string | null>(null);
   const [syncingUsgs, setSyncingUsgs] = useState(false);
+  const [importingIbm, setImportingIbm] = useState(false);
+  const [ibmSourceKey, setIbmSourceKey] = useState<"src-reg-ibm-myb" | "src-reg-ibm-nmi">(
+    "src-reg-ibm-myb"
+  );
 
   const loadData = useCallback(async () => {
     setState({ kind: "loading" });
@@ -112,6 +120,7 @@ export default function AgentObservatoryPage() {
         syncRuns,
         policies,
         mineralsMatrix,
+        ibmStatus,
       ] = await Promise.all([
         fetchFindings(),
         fetchSources(),
@@ -121,6 +130,7 @@ export default function AgentObservatoryPage() {
         fetchSyncRuns(undefined, 15),
         fetchPolicyRegulations(),
         fetchMineralsMatrix(),
+        fetchIbmMineralsStatus(),
       ]);
       setState({
         kind: "ready",
@@ -132,6 +142,7 @@ export default function AgentObservatoryPage() {
         syncRuns,
         policies,
         mineralsMatrix,
+        ibmStatus,
       });
     } catch (error) {
       setState({
@@ -1144,6 +1155,183 @@ export default function AgentObservatoryPage() {
                           <td className="px-4 py-3">
                             <span className="rounded border border-amber-300 bg-amber-50 px-2 py-0.5 text-[10px] font-medium text-amber-900">
                               {item.needs_validation_count}/{item.total_findings_count} needs_validation
+                            </span>
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              )}
+            </section>
+
+            {/* Agent 6.2A: IBM Indian Mineral Intelligence (IMYB & NMI) */}
+            <section
+              aria-label="Agent 6.2A IBM Indian Mineral Intelligence"
+              className="space-y-3"
+            >
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <h2 className="font-serif text-lg font-semibold">
+                    Agent 6.2A · IBM Indian Mineral Intelligence (
+                    {state.ibmStatus.total_ibm_findings})
+                  </h2>
+                  <p className="text-xs text-[var(--text-secondary)]">
+                    Controlled IMYB &amp; NMI (UNFC) document ingestion — kept separate from USGS
+                    CY series &amp; ore vs. contained-metal bases
+                  </p>
+                </div>
+                <div className="flex flex-wrap items-center gap-2">
+                  <select
+                    aria-label="IBM source target"
+                    value={ibmSourceKey}
+                    onChange={(e) =>
+                      setIbmSourceKey(
+                        e.target.value as "src-reg-ibm-myb" | "src-reg-ibm-nmi"
+                      )
+                    }
+                    className="rounded border border-[var(--border)] bg-[var(--surface)] px-2.5 py-1.5 text-xs text-[var(--text-primary)]"
+                  >
+                    <option value="src-reg-ibm-myb">IBM Indian Minerals Yearbook (IMYB)</option>
+                    <option value="src-reg-ibm-nmi">IBM National Mineral Inventory (NMI)</option>
+                  </select>
+                  <label className="cursor-pointer rounded border border-[var(--border)] bg-[var(--surface)] px-3 py-1.5 text-xs font-medium text-[var(--text-primary)] hover:bg-[var(--surface-muted)]">
+                    {importingIbm ? "Importing IBM File…" : "Import IBM CSV / PDF / XLSX"}
+                    <input
+                      type="file"
+                      accept=".csv,.pdf,.xlsx"
+                      disabled={importingIbm}
+                      className="sr-only"
+                      onChange={async (e) => {
+                        const file = e.target.files?.[0];
+                        e.target.value = "";
+                        if (!file) return;
+                        setImportingIbm(true);
+                        setActionMsg(null);
+                        try {
+                          const lower = file.name.toLowerCase();
+                          const baseReq = {
+                            source_key: ibmSourceKey,
+                            document_title: file.name,
+                          };
+                          let res;
+                          if (lower.endsWith(".csv")) {
+                            const text = await file.text();
+                            res = await importIbmMinerals({ ...baseReq, csv_text: text });
+                          } else {
+                            const buf = await file.arrayBuffer();
+                            const bytes = new Uint8Array(buf);
+                            let bin = "";
+                            for (let i = 0; i < bytes.length; i++) {
+                              bin += String.fromCharCode(bytes[i]);
+                            }
+                            const b64 = btoa(bin);
+                            res = lower.endsWith(".xlsx")
+                              ? await importIbmMinerals({ ...baseReq, xlsx_base64: b64 })
+                              : await importIbmMinerals({ ...baseReq, pdf_base64: b64 });
+                          }
+                          setActionMsg(
+                            `IBM import (${res.extraction_status}): extracted=${res.rows_extracted}, rejected=${res.rows_rejected}, upserted=${res.findings_upserted}, manual_review=${res.manual_review_count}.`
+                          );
+                          await loadData();
+                        } catch (err) {
+                          setActionMsg(
+                            err instanceof Error ? err.message : "IBM mineral import failed."
+                          );
+                        } finally {
+                          setImportingIbm(false);
+                        }
+                      }}
+                    />
+                  </label>
+                </div>
+              </div>
+
+              <div className="grid gap-3 md:grid-cols-2">
+                {state.ibmStatus.sources.map((src) => (
+                  <div
+                    key={src.source_key}
+                    className="rounded-lg border border-[var(--border)] bg-[var(--surface)] p-3 text-xs"
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="font-semibold text-[var(--text-primary)]">
+                        {src.display_name}
+                      </span>
+                      <span className="rounded border border-sky-300 bg-sky-50 px-2 py-0.5 font-mono text-[10px] font-medium text-sky-900">
+                        {src.source_status}
+                      </span>
+                    </div>
+                    <div className="mt-1.5 flex flex-wrap gap-3 text-[11px] text-[var(--text-secondary)]">
+                      <span>Sync: {src.last_sync_status}</span>
+                      <span>Records: {src.imported_records_count}</span>
+                      <span>
+                        Queue: {src.needs_validation_count} needs_validation / {src.validated_count}{" "}
+                        validated
+                      </span>
+                      <span>
+                        Periods:{" "}
+                        {src.reporting_periods.length > 0
+                          ? src.reporting_periods.join(", ")
+                          : "none yet"}
+                      </span>
+                    </div>
+                    {src.extraction_warnings.length > 0 && (
+                      <div className="mt-2 rounded border border-amber-200 bg-amber-50 px-2 py-1 text-[11px] text-amber-900">
+                        {src.extraction_warnings[0]}
+                      </div>
+                    )}
+                  </div>
+                ))}
+              </div>
+
+              {state.ibmStatus.findings.length === 0 ? (
+                <EmptyState
+                  title="No IBM Indian mineral records imported yet"
+                  description="Use 'Import IBM CSV / PDF / XLSX' to ingest official IBM IMYB or NMI tables with UNFC and basis safeguards."
+                />
+              ) : (
+                <div className="overflow-x-auto rounded-lg border border-[var(--border)] bg-[var(--surface)]">
+                  <table className="w-full text-left text-xs">
+                    <thead className="border-b border-[var(--border)] bg-[var(--surface-muted)] text-[var(--text-secondary)]">
+                      <tr>
+                        <th className="px-4 py-2.5 font-medium">Mineral &amp; Stage</th>
+                        <th className="px-4 py-2.5 font-medium">Geography &amp; Period</th>
+                        <th className="px-4 py-2.5 font-medium">Normalized Value &amp; Basis</th>
+                        <th className="px-4 py-2.5 font-medium">Provenance (Page / Table / UNFC)</th>
+                        <th className="px-4 py-2.5 font-medium">Validation</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-[var(--border)]">
+                      {state.ibmStatus.findings.map((f) => (
+                        <tr key={f.finding_id} className="align-top">
+                          <td className="px-4 py-2.5">
+                            <div className="font-semibold text-[var(--text-primary)]">
+                              {f.mineral_label}
+                            </div>
+                            <div className="font-mono text-[10px] text-[var(--text-muted)]">
+                              {f.stage_category} ({f.claim_type})
+                            </div>
+                          </td>
+                          <td className="px-4 py-2.5">
+                            <div>{f.geography}</div>
+                            <div className="font-mono text-[10px] text-[var(--text-muted)]">
+                              {f.period}
+                            </div>
+                          </td>
+                          <td className="px-4 py-2.5 font-mono text-[11px]">
+                            {f.value_text ?? "unknown"} {f.unit ?? ""}
+                          </td>
+                          <td className="max-w-xs px-4 py-2.5 text-[11px] text-[var(--text-secondary)]">
+                            {f.evidence_excerpt_or_location}
+                          </td>
+                          <td className="px-4 py-2.5">
+                            <span
+                              className={`rounded border px-2 py-0.5 text-[10px] font-medium ${
+                                FINDING_STATUS_BADGE[f.status as FindingStatus] ??
+                                "border-amber-300 bg-amber-50 text-amber-900"
+                              }`}
+                            >
+                              {f.status}
                             </span>
                           </td>
                         </tr>

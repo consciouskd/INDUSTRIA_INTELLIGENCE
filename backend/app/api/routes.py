@@ -13,6 +13,7 @@ from app.agents.advanced_recycling import (
 from app.agents.critical_minerals import (
     build_critical_minerals_matrix,
     build_ibm_minerals_status,
+    ingest_gsi_ngdr_mert,
     ingest_ibm_mineral_document,
     ingest_ncmm_auction_block,
     sync_usgs_mineral_intelligence,
@@ -55,6 +56,8 @@ from app.schemas.domain import (
     FilingImportResponse,
     FindingReviewRequest,
     FindingReviewResponse,
+    GsiNgdrMertImportRequest,
+    GsiNgdrMertImportResponse,
     HsConcordanceItemSchema,
     HsConcordanceResolutionSchema,
     IbmIngestRequest,
@@ -1066,5 +1069,22 @@ def post_import_ncmm_auction_block(
     """Ingest critical mineral auction block status (CL vs ML, G2-G4) at needs_validation."""
     try:
         return ingest_ncmm_auction_block(db=db, payload=payload)
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+
+@router.post(
+    "/api/v1/ingestion/minerals/gsi-ngdr-import",
+    response_model=GsiNgdrMertImportResponse,
+    status_code=201,
+    tags=["ingestion", "minerals", "agent-6"],
+)
+def post_import_gsi_ngdr_mert(
+    payload: GsiNgdrMertImportRequest,
+    db: DbSession,
+) -> GsiNgdrMertImportResponse:
+    """Manual import of user-downloaded GSI/NGDR MERT exploration summary (no auth bypass)."""
+    try:
+        return ingest_gsi_ngdr_mert(db=db, payload=payload)
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc

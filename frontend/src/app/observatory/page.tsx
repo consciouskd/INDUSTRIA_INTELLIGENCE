@@ -1268,6 +1268,12 @@ export default function AgentObservatoryPage() {
                     {state.ibmStatus.kabil_disclosures_count}
                   </strong>
                 </span>
+                <span className="rounded border border-[var(--border)] bg-[var(--surface-muted)] px-2.5 py-1 text-[var(--text-secondary)]">
+                  GSI/NGDR MERT:{" "}
+                  <strong className="text-[var(--text-primary)]">
+                    {state.ibmStatus.gsi_ngdr_reports_count}
+                  </strong>
+                </span>
               </div>
 
               <div className="grid gap-3 md:grid-cols-2">
@@ -1361,6 +1367,70 @@ export default function AgentObservatoryPage() {
                       ))}
                     </tbody>
                   </table>
+                </div>
+              )}
+
+              {state.ibmStatus.india_vs_usgs_dossier.length > 0 && (
+                <div className="space-y-2 pt-2">
+                  <div>
+                    <h3 className="text-sm font-semibold text-[var(--text-primary)]">
+                      India Domestic vs. Global USGS Supply Dossier (
+                      {state.ibmStatus.india_vs_usgs_dossier.length})
+                    </h3>
+                    <p className="text-[11px] text-[var(--text-secondary)]">
+                      Side-by-side comparison — USGS CY contained-metal figures and Indian
+                      UNFC/FY/ore-basis counts are never summed or merged.
+                    </p>
+                  </div>
+                  <div className="overflow-x-auto rounded-lg border border-[var(--border)] bg-[var(--surface)]">
+                    <table className="w-full text-left text-xs">
+                      <thead className="border-b border-[var(--border)] bg-[var(--surface-muted)] text-[var(--text-secondary)]">
+                        <tr>
+                          <th className="px-4 py-2 font-medium">Strategic Mineral</th>
+                          <th className="px-4 py-2 font-medium">USGS India Prod 2023 (CY, t)</th>
+                          <th className="px-4 py-2 font-medium">USGS India Res 2024 (CY, t)</th>
+                          <th className="px-4 py-2 font-medium">Indian Reserves (UNFC 111-122)</th>
+                          <th className="px-4 py-2 font-medium">Indian Resources (G1-G4 / NGDR)</th>
+                          <th className="px-4 py-2 font-medium">IBM Mine Prod (FY)</th>
+                          <th className="px-4 py-2 font-medium">Auctions &amp; KABIL</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-[var(--border)]">
+                        {state.ibmStatus.india_vs_usgs_dossier.map((d) => (
+                          <tr key={d.mineral_slug}>
+                            <td className="px-4 py-2 font-medium text-[var(--text-primary)]">
+                              {d.mineral_label}
+                              <span className="ml-1.5 font-mono text-[10px] text-[var(--text-muted)]">
+                                ({d.usgs_series_count} USGS)
+                              </span>
+                            </td>
+                            <td className="px-4 py-2 font-mono text-[11px]">
+                              {d.usgs_india_prod_2023_t !== null
+                                ? d.usgs_india_prod_2023_t.toLocaleString("en-US")
+                                : "not reported"}
+                            </td>
+                            <td className="px-4 py-2 font-mono text-[11px]">
+                              {d.usgs_india_reserves_2024_t !== null
+                                ? d.usgs_india_reserves_2024_t.toLocaleString("en-US")
+                                : "not reported"}
+                            </td>
+                            <td className="px-4 py-2 font-mono text-[11px]">
+                              {d.indian_reserve_findings_count}
+                            </td>
+                            <td className="px-4 py-2 font-mono text-[11px]">
+                              {d.indian_resource_findings_count}
+                            </td>
+                            <td className="px-4 py-2 font-mono text-[11px]">
+                              {d.indian_production_findings_count}
+                            </td>
+                            <td className="px-4 py-2 font-mono text-[11px]">
+                              {d.auction_and_kabil_count}
+                            </td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
                 </div>
               )}
             </section>

@@ -1041,6 +1041,19 @@ export interface IbmFindingSummaryItem {
   is_illustrative: boolean;
 }
 
+export interface IndiaVsUsgsDossierItem {
+  mineral_slug: string;
+  mineral_label: string;
+  usgs_series_count: number;
+  usgs_india_prod_2023_t: number | null;
+  usgs_india_reserves_2024_t: number | null;
+  indian_reserve_findings_count: number;
+  indian_resource_findings_count: number;
+  indian_production_findings_count: number;
+  auction_and_kabil_count: number;
+  basis_note: string;
+}
+
 export interface IbmMineralsStatusResponse {
   generated_at: string;
   sources: IbmSourceStatusItem[];
@@ -1051,6 +1064,8 @@ export interface IbmMineralsStatusResponse {
   ncmm_policies_count: number;
   auction_blocks_count: number;
   kabil_disclosures_count: number;
+  gsi_ngdr_reports_count: number;
+  india_vs_usgs_dossier: IndiaVsUsgsDossierItem[];
   methodology_notes: string[];
 }
 

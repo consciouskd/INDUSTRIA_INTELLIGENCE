@@ -167,6 +167,22 @@ _DEFAULT_REGISTRY_SPECS: tuple[dict[str, Any], ...] = (
         ),
     },
     {
+        "source_key": "src-reg-gsi-ngdr",
+        "display_name": "GSI — National Geoscience Data Repository (NGDR / MERT)",
+        "domain": "minerals",
+        "authority": "Geological Survey of India & BISAG-N, Ministry of Mines",
+        "base_url": "https://ngdr.gsi.gov.in/",
+        "access_mechanism": "manual_import",
+        "license_classification": "restricted_portal",
+        "auth_env_var": None,
+        "cadence": "monthly",
+        "rate_limit_spec": "Map layers open; MERT/GIS downloads require registration + OTP login",
+        "access_restriction_note": (
+            "IMPORT_BASED (manual_import only): Never bypass NGDR OTP authentication or scrape "
+            "portal APIs. Import user-downloaded MERT exploration summaries (G4-G1 resources only)."
+        ),
+    },
+    {
         "source_key": "src-reg-cpcb-epr",
         "display_name": "CPCB Battery & E-Waste EPR Compliance Portals",
         "domain": "policy",

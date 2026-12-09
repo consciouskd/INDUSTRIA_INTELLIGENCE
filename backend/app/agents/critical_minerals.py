@@ -24,6 +24,7 @@ from app.connectors.ibm_minerals import (
     extract_ibm_pdf_bytes,
     normalize_ibm_row,
     parse_ibm_csv_text,
+    parse_ibm_numeric_and_unit,
     parse_ibm_xlsx_bytes,
     resolve_ibm_mineral,
 )
@@ -47,11 +48,14 @@ from app.schemas.domain import (
     AuctionBlockImportResponse,
     CanonicalEntitySchema,
     EvidenceFindingSchema,
+    GsiNgdrMertImportRequest,
+    GsiNgdrMertImportResponse,
     IbmFindingSummaryItem,
     IbmIngestRequest,
     IbmIngestResponse,
     IbmMineralsStatusResponse,
     IbmSourceStatusItem,
+    IndiaVsUsgsDossierItem,
     MineralSupplyMatrixItemSchema,
     MineralSupplyMatrixResponse,
     SourceRecordSchema,
@@ -1112,6 +1116,80 @@ def build_ibm_minerals_status(db: Session) -> IbmMineralsStatusResponse:
         .filter(EvidenceFindingORM.category == "kabil_overseas_mineral_disclosure")
         .count()
     )
+    gsi_ngdr_reports_count = (
+        db.query(EvidenceFindingORM)
+        .filter(EvidenceFindingORM.finding_id.like("find-gsi-ngdr-%"))
+        .count()
+    )
+
+    usgs_matrix = build_critical_minerals_matrix(db)
+    usgs_by_slug: dict[str, list[MineralSupplyMatrixItemSchema]] = defaultdict(list)
+    for m_item in usgs_matrix.items:
+        usgs_by_slug[m_item.mineral_slug].append(m_item)
+
+    all_indian_findings = (
+        db.query(EvidenceFindingORM)
+        .filter(
+            (EvidenceFindingORM.finding_id.like("find-ibm-%"))
+            | (EvidenceFindingORM.finding_id.like("find-ncmm-auction-%"))
+            | (EvidenceFindingORM.finding_id.like("find-gsi-ngdr-%"))
+            | (EvidenceFindingORM.category == "kabil_overseas_mineral_disclosure")
+        )
+        .all()
+    )
+    strategic_minerals: tuple[tuple[str, str], ...] = (
+        ("lithium", "Lithium"),
+        ("cobalt", "Cobalt"),
+        ("nickel", "Nickel"),
+        ("natural-graphite", "Natural Graphite"),
+        ("rare-earths", "Rare Earths"),
+        ("copper", "Copper"),
+        ("aluminum", "Aluminum / Bauxite"),
+        ("silicon", "Silicon / Quartz"),
+        ("silver", "Silver"),
+        ("tungsten", "Tungsten"),
+        ("vanadium", "Vanadium"),
+        ("manganese", "Manganese"),
+    )
+    dossier_items: list[IndiaVsUsgsDossierItem] = []
+    for slug, label in strategic_minerals:
+        ent_id = f"ent-mat-usgs-{slug}"
+        usgs_rows = usgs_by_slug.get(slug, [])
+        # Keep primary Mine/Smelter production without summing distinct TYPE series
+        primary_usgs = next(
+            (r for r in usgs_rows if "mine" in r.series_type.casefold()),
+            usgs_rows[0] if usgs_rows else None,
+        )
+        scoped_ind = [f for f in all_indian_findings if ent_id in (f.entity_ids or [])]
+        reserves_cnt = sum(1 for f in scoped_ind if f.category == "indian_mineral_reserve")
+        resources_cnt = sum(1 for f in scoped_ind if f.category == "indian_mineral_resource")
+        prod_cnt = sum(1 for f in scoped_ind if f.category == "indian_mine_production")
+        gov_cnt = sum(
+            1
+            for f in scoped_ind
+            if f.finding_id.startswith("find-ncmm-auction-")
+            or f.category == "kabil_overseas_mineral_disclosure"
+        )
+        dossier_items.append(
+            IndiaVsUsgsDossierItem(
+                mineral_slug=slug,
+                mineral_label=label,
+                usgs_series_count=len(usgs_rows),
+                usgs_india_prod_2023_t=(
+                    primary_usgs.india_production_2023_t if primary_usgs else None
+                ),
+                usgs_india_reserves_2024_t=(
+                    primary_usgs.india_reserves_2024_t if primary_usgs else None
+                ),
+                indian_reserve_findings_count=reserves_cnt,
+                indian_resource_findings_count=resources_cnt,
+                indian_production_findings_count=prod_cnt,
+                auction_and_kabil_count=gov_cnt,
+                basis_note=(
+                    "USGS CY contained-metal vs. Indian FY/UNFC ore_tonnes; never summed."
+                ),
+            )
+        )
 
     return IbmMineralsStatusResponse(
         generated_at=datetime.now(UTC),
@@ -1123,6 +1201,8 @@ def build_ibm_minerals_status(db: Session) -> IbmMineralsStatusResponse:
         ncmm_policies_count=ncmm_policies_count,
         auction_blocks_count=auction_blocks_count,
         kabil_disclosures_count=kabil_disclosures_count,
+        gsi_ngdr_reports_count=gsi_ngdr_reports_count,
+        india_vs_usgs_dossier=dossier_items,
         methodology_notes=[
             "IBM IMYB & NMI remain IMPORT_BASED (document_parse); never conflated with LIVE APIs.",
             "Indian FY (Apr-Mar) and NMI as-on dates stay separate from USGS CY series.",
@@ -1131,7 +1211,7 @@ def build_ibm_minerals_status(db: Session) -> IbmMineralsStatusResponse:
                 "ore_tonnes and contained_metal_tonnes never combine without "
                 "validated grade conversion."
             ),
-            "Composite Licence (CL) auction blocks stay gated as exploration_stage_only.",
+            "Composite Licence (CL) & GSI/NGDR MERT blocks stay gated as resources only.",
         ],
     )
 
@@ -1326,6 +1406,226 @@ def ingest_ncmm_auction_block(
         licence_type=payload.licence_type,
         exploration_stage=payload.exploration_stage,
         stage_category=stage_cat,
+        status="needs_validation",
+        content_hash=content_hash,
+        warnings=warnings,
+        is_illustrative=False,
+    )
+
+
+def ingest_gsi_ngdr_mert(
+    db: Session,
+    payload: GsiNgdrMertImportRequest,
+) -> GsiNgdrMertImportResponse:
+    """Manual import of user-downloaded GSI/NGDR MERT exploration summary (no auth bypass)."""
+    started = datetime.now(UTC)
+    ensure_registry_and_catalog_seeded(db)
+
+    resolved = resolve_ibm_mineral(payload.mineral)
+    if resolved is None:
+        raise ValueError(
+            f"ambiguous_mineral_mapping: '{payload.mineral}' is not a mapped strategic mineral."
+        )
+    mineral_slug, mineral_label, entity_id = resolved
+
+    _upsert_canonical_entity(
+        db,
+        CanonicalEntitySchema(
+            entity_id=entity_id,
+            entity_type="material",
+            canonical_name=mineral_label,
+            aliases=[mineral_slug, mineral_label],
+            metadata={"corridor": "corridor_critical_minerals", "gsi_ngdr_tracked": True},
+        ),
+    )
+
+    cluster_entity_id: str | None = None
+    if payload.district or (payload.latitude is not None and payload.longitude is not None):
+        cluster_entity_id = (
+            f"ent-cluster-ind-{_slugify(payload.state)[:12]}-"
+            f"{_slugify(payload.block_or_deposit_name)[:20]}"
+        )
+        _upsert_canonical_entity(
+            db,
+            CanonicalEntitySchema(
+                entity_id=cluster_entity_id,
+                entity_type="facility_cluster",
+                canonical_name=f"{payload.block_or_deposit_name} ({payload.state})",
+                aliases=[payload.block_or_deposit_name],
+                metadata={
+                    "state": payload.state,
+                    "district": payload.district,
+                    "latitude": payload.latitude,
+                    "longitude": payload.longitude,
+                    "exploration_stage": payload.exploration_stage,
+                },
+            ),
+        )
+
+    warnings: list[str] = [
+        f"GSI/NGDR MERT {payload.exploration_stage} exploration resource is NOT an "
+        "economically recoverable Reserve (requires UNFC E1+F1 feasibility & Mining Lease)."
+    ]
+    if payload.unfc_code and payload.unfc_code.strip() in {"111", "121", "122"}:
+        warnings.append(
+            f"UNFC code '{payload.unfc_code}' is a Reserve code but NGDR MERT import stays "
+            "gated as indian_mineral_resource until IBM/NMI verification."
+        )
+
+    parsed_tonnage = parse_ibm_numeric_and_unit(
+        raw_value=payload.tonnage_value,
+        raw_unit=payload.tonnage_unit,
+        material_basis=payload.material_basis,
+    )
+    if parsed_tonnage.warning:
+        warnings.append(parsed_tonnage.warning)
+
+    raw_sig = (
+        f"{payload.mineral}|{payload.block_or_deposit_name}|{payload.state}|"
+        f"{payload.exploration_stage}|{payload.report_reference}"
+    )
+    digest = hashlib.sha256(raw_sig.encode("utf-8")).hexdigest()
+    content_hash = f"sha256:{digest}"
+    source_id = f"src-gsi-ngdr-{digest[:12]}"
+    finding_id = (
+        f"find-gsi-ngdr-{mineral_slug}-{_slugify(payload.block_or_deposit_name)[:20]}-"
+        f"{payload.exploration_stage.lower()}"
+    )[:118]
+    pub_date = payload.publication_date or started.date()
+
+    if db.get(SourceRecordORM, source_id) is None:
+        _upsert_source(
+            db,
+            SourceRecordSchema(
+                source_id=source_id,
+                title=(
+                    f"GSI/NGDR MERT ({payload.report_reference}): "
+                    f"{payload.block_or_deposit_name}"
+                ),
+                publisher="Geological Survey of India (NGDR / MERT)",
+                source_type="official_report",
+                source_url=payload.source_url,
+                canonical_url=f"{payload.source_url}#mert={digest[:12]}",
+                publication_date=pub_date,
+                retrieved_at=started,
+                language="en",
+                content_hash=content_hash,
+                license_note=(
+                    "User-downloaded GSI NGDR MERT report (manual_import; no portal scraping)."
+                ),
+                reliability_score=0.84,
+                freshness_status="fresh",
+                is_illustrative=False,
+            ),
+        )
+
+    entity_ids = [entity_id] + ([cluster_entity_id] if cluster_entity_id else [])
+    val_text = (
+        str(parsed_tonnage.normalized_value_tonnes)
+        if parsed_tonnage.normalized_value_tonnes is not None
+        else None
+    )
+    grade_note = f"; assay='{payload.assay_grade_text}'" if payload.assay_grade_text else ""
+    _upsert_finding(
+        db,
+        EvidenceFindingSchema(
+            finding_id=finding_id,
+            agent_id=AGENT_ID,
+            run_id=f"run-ngdr-{digest[:8]}",
+            opportunity_id=None,
+            title=(
+                f"GSI NGDR ({payload.exploration_stage}): {payload.block_or_deposit_name} "
+                f"[{mineral_label}]"
+            ),
+            summary=(
+                f"MERT report '{payload.report_reference}' in {payload.state}"
+                f"{f' ({payload.district})' if payload.district else ''}: "
+                f"stage={payload.exploration_stage}, basis={payload.material_basis}{grade_note}."
+            ),
+            category="indian_mineral_resource",
+            geography=f"India - {payload.state}",
+            entity_ids=entity_ids,
+            claim_type="official_statistic",
+            claim=(
+                f"GSI NGDR {payload.exploration_stage} resource at "
+                f"{payload.block_or_deposit_name}: raw='{parsed_tonnage.raw_value_text or 'NULL'}' "
+                f"{payload.tonnage_unit or ''}{grade_note}"
+            ).strip(),
+            value_text=val_text,
+            unit=parsed_tonnage.normalized_unit or payload.tonnage_unit,
+            period=str(pub_date),
+            event_date=pub_date,
+            source_id=source_id,
+            source_url=payload.source_url,
+            source_title=(
+                f"GSI/NGDR MERT ({payload.report_reference}): {payload.block_or_deposit_name}"
+            ),
+            publisher="Geological Survey of India (NGDR / MERT)",
+            retrieved_at=started,
+            evidence_excerpt_or_location=(
+                f"report='{payload.report_reference}'; stage={payload.exploration_stage}; "
+                f"unfc='{payload.unfc_code or 'n/a'}'; basis={payload.material_basis}{grade_note}"
+            ),
+            source_quality="Official GSI/NGDR MERT exploration report (manual_import)",
+            confidence_score=0.78,
+            confidence_rationale=(
+                "Traceable GSI/NGDR MERT reference; strictly separated from Reserves."
+            ),
+            limitations=" | ".join(warnings),
+            conflicts=[],
+            next_validation_step=(
+                "Verify MERT PDF assay tables & UNFC G-axis classification via finding review."
+            ),
+            status="needs_validation",
+            is_illustrative=False,
+        ),
+    )
+
+    sync_run = record_external_sync_run(
+        db,
+        source_key="src-reg-gsi-ngdr",
+        endpoint_or_file=payload.report_reference,
+        access_mechanism="manual_import",
+        query_params={
+            "exploration_stage": payload.exploration_stage,
+            "state": payload.state,
+            "mineral": mineral_slug,
+        },
+        content_hash=content_hash,
+        records_fetched=1,
+        records_upserted=1,
+        warnings=warnings,
+        status="completed",
+        started_at=started,
+        finished_at=datetime.now(UTC),
+    )
+
+    db.add(
+        AuditEventORM(
+            event_id=f"aud-ngdr-{uuid4().hex[:8]}",
+            entity_type="finding",
+            entity_id=finding_id,
+            action="gsi_ngdr_mert_imported",
+            actor="agent_6_ngdr_manual_import",
+            detail=(
+                f"Manual MERT import '{payload.report_reference}' for "
+                f"{payload.block_or_deposit_name} ({payload.exploration_stage})."
+            ),
+            created_at=datetime.now(UTC),
+        )
+    )
+    db.commit()
+
+    return GsiNgdrMertImportResponse(
+        sync_run_id=sync_run.sync_run_id,
+        source_id=source_id,
+        finding_id=finding_id,
+        cluster_entity_id=cluster_entity_id,
+        mineral_slug=mineral_slug,
+        exploration_stage=payload.exploration_stage,
+        stage_category="indian_mineral_resource",
+        normalized_tonnes=parsed_tonnage.normalized_value_tonnes,
+        normalized_unit=parsed_tonnage.normalized_unit,
         status="needs_validation",
         content_hash=content_hash,
         warnings=warnings,

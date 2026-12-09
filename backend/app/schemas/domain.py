@@ -1502,8 +1502,66 @@ class AuctionBlockImportResponse(BaseModel):
     is_illustrative: bool = False
 
 
+class GsiNgdrMertImportRequest(BaseModel):
+    """Manual import of user-downloaded GSI/NGDR MERT exploration summary (no auth bypass)."""
+
+    mineral: str = Field(min_length=2, max_length=120)
+    block_or_deposit_name: str = Field(min_length=2, max_length=240)
+    state: str = Field(min_length=2, max_length=120)
+    district: str | None = Field(default=None, max_length=120)
+    exploration_stage: Literal["G1", "G2", "G3", "G4"]
+    unfc_code: str | None = Field(default=None, max_length=16)
+    report_reference: str = Field(min_length=2, max_length=160)
+    publication_date: date | None = None
+    source_url: str = Field(default="https://ngdr.gsi.gov.in/", min_length=8, max_length=500)
+    tonnage_value: float | str | None = None
+    tonnage_unit: str | None = Field(default=None, max_length=64)
+    material_basis: Literal[
+        "ore_tonnes",
+        "contained_metal_tonnes",
+        "concentrate_tonnes",
+        "unspecified",
+    ] = "ore_tonnes"
+    assay_grade_text: str | None = Field(default=None, max_length=120)
+    latitude: float | None = Field(default=None, ge=-90, le=90)
+    longitude: float | None = Field(default=None, ge=-180, le=180)
+
+
+class GsiNgdrMertImportResponse(BaseModel):
+    """Persisted GSI/NGDR MERT exploration finding (always resource, never reserve)."""
+
+    sync_run_id: str
+    source_id: str
+    finding_id: str
+    cluster_entity_id: str | None = None
+    mineral_slug: str
+    exploration_stage: Literal["G1", "G2", "G3", "G4"]
+    stage_category: str = "indian_mineral_resource"
+    normalized_tonnes: float | None = None
+    normalized_unit: str | None = None
+    status: Literal["needs_validation"] = "needs_validation"
+    content_hash: str
+    warnings: list[str] = Field(default_factory=list)
+    is_illustrative: bool = False
+
+
+class IndiaVsUsgsDossierItem(BaseModel):
+    """Side-by-side India Domestic (IBM/NCMM/NGDR) vs. Global USGS CY supply summary."""
+
+    mineral_slug: str
+    mineral_label: str
+    usgs_series_count: int = 0
+    usgs_india_prod_2023_t: float | None = None
+    usgs_india_reserves_2024_t: float | None = None
+    indian_reserve_findings_count: int = 0
+    indian_resource_findings_count: int = 0
+    indian_production_findings_count: int = 0
+    auction_and_kabil_count: int = 0
+    basis_note: str
+
+
 class IbmMineralsStatusResponse(BaseModel):
-    """Consolidated Agent 6.2A/6.2B Indian mineral, NCMM, auction & KABIL status."""
+    """Consolidated Agent 6.2 Indian mineral, NCMM, auction, KABIL & NGDR status."""
 
     generated_at: datetime
     sources: list[IbmSourceStatusItem] = Field(default_factory=list)
@@ -1514,4 +1572,6 @@ class IbmMineralsStatusResponse(BaseModel):
     ncmm_policies_count: int = 0
     auction_blocks_count: int = 0
     kabil_disclosures_count: int = 0
+    gsi_ngdr_reports_count: int = 0
+    india_vs_usgs_dossier: list[IndiaVsUsgsDossierItem] = Field(default_factory=list)
     methodology_notes: list[str] = Field(default_factory=list)

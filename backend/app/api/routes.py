@@ -36,11 +36,15 @@ from app.schemas.domain import (
     CompareSelectionResponse,
     DeduplicationReportSchema,
     EvidenceFindingSchema,
+    ExternalSourceRegistrySchema,
+    ExternalSyncRunSchema,
     FeasibilityComputeRequest,
     FeasibilityContextResponse,
     FeasibilityScenarioDetailSchema,
     FindingReviewRequest,
     FindingReviewResponse,
+    HsConcordanceItemSchema,
+    HsConcordanceResolutionSchema,
     ImportFlowResponse,
     ImportIntelligenceRunRequest,
     ManufacturingEvaluationResponse,
@@ -66,6 +70,7 @@ from app.schemas.domain import (
     SharedPipelineRunRequest,
     SharedPipelineRunResponse,
     SourceRecordSchema,
+    TradeAnalyticsResponse,
 )
 from app.schemas.health import SystemStatusResponse
 from app.services.deduplication import detect_workspace_duplicates
@@ -82,6 +87,7 @@ from app.services.governance import (
     review_opportunity_in_db,
     simulate_opportunity_weight_scenario,
 )
+from app.services.hs_catalog import resolve_hs_concordance
 from app.services.import_flows import build_import_flows
 from app.services.research_canvas import answer_research_question
 from app.services.research_store import (
@@ -101,6 +107,12 @@ from app.services.research_store import (
     unpin_finding_in_db,
 )
 from app.services.shared_engine import build_material_to_market_chain
+from app.services.source_registry import (
+    list_external_source_registry,
+    list_external_sync_runs,
+    list_hs_catalog_from_db,
+)
+from app.services.trade_analytics import compute_corridor_analytics
 from app.services.trade_store import (
     load_agent_runs_from_db,
     load_findings_from_db,
@@ -782,3 +794,79 @@ def remove_feasibility_scenario(
         raise HTTPException(status_code=404, detail=str(exc)) from exc
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@router.get(
+    "/api/v1/sources/registry",
+    response_model=list[ExternalSourceRegistrySchema],
+    tags=["sources", "external-data"],
+)
+def get_external_sources_registry(
+    db: DbSession,
+    domain: str | None = Query(
+        default=None, description="Optional filter: trade, policy, research, patents, companies, fx"
+    ),
+) -> list[ExternalSourceRegistrySchema]:
+    """Return External Source Registry with access mechanisms, licenses, and sync status."""
+    return list_external_source_registry(db=db, domain=domain)
+
+
+@router.get(
+    "/api/v1/sources/sync-runs",
+    response_model=list[ExternalSyncRunSchema],
+    tags=["sources", "external-data"],
+)
+def get_external_sources_sync_runs(
+    db: DbSession,
+    source_key: str | None = Query(default=None, description="Optional registry source_key filter"),
+    limit: int = Query(default=30, ge=1, le=100),
+) -> list[ExternalSyncRunSchema]:
+    """Return immutable retrieval telemetry history across external connectors."""
+    return list_external_sync_runs(db=db, source_key=source_key, limit=limit)
+
+
+@router.get(
+    "/api/v1/trade/catalog",
+    response_model=list[HsConcordanceItemSchema],
+    tags=["trade", "external-data"],
+)
+def get_strategic_hs_catalog(
+    db: DbSession,
+    sector_vertical: str | None = Query(
+        default=None, description="Optional vertical filter"
+    ),
+) -> list[HsConcordanceItemSchema]:
+    """Return curated strategic HS 2022 corridor catalog with WCO concordance metadata."""
+    return list_hs_catalog_from_db(db=db, sector_vertical=sector_vertical)
+
+
+@router.get(
+    "/api/v1/trade/concordance/{code}",
+    response_model=HsConcordanceResolutionSchema,
+    tags=["trade", "external-data"],
+)
+def get_hs_concordance_lookup(code: str) -> HsConcordanceResolutionSchema:
+    """Resolve 6-digit or 8-digit HS codes across HS 2012/2017/2022 splits."""
+    return resolve_hs_concordance(code)
+
+
+@router.get(
+    "/api/v1/trade/analytics",
+    response_model=TradeAnalyticsResponse,
+    tags=["trade", "external-data"],
+)
+def get_trade_corridor_analytics(
+    db: DbSession,
+    sector_vertical: str | None = Query(default=None, description="Optional vertical filter"),
+    include_illustrative: bool = Query(
+        default=True, description="Include illustrative snapshot rows alongside live data"
+    ),
+) -> TradeAnalyticsResponse:
+    """Compute deterministic CAGR, HHI, trade balance, unit value & mirror checks."""
+    ensure_anchor_workspace_seeded(db)
+    observations = load_trade_observations_from_db(db)
+    return compute_corridor_analytics(
+        observations=observations,
+        sector_vertical=sector_vertical,
+        include_illustrative=include_illustrative,
+    )

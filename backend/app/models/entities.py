@@ -42,6 +42,15 @@ class SourceRecordORM(Base):
     license_notes: Mapped[str | None] = mapped_column(Text, nullable=True)
     quality_tier: Mapped[str] = mapped_column(String(64), nullable=False)
     limitations: Mapped[str] = mapped_column(Text, nullable=False, default="")
+    access_mechanism: Mapped[str] = mapped_column(
+        String(64), nullable=False, default="curated_fixture"
+    )
+    license_classification: Mapped[str] = mapped_column(
+        String(64), nullable=False, default="open_public"
+    )
+    access_restriction_note: Mapped[str | None] = mapped_column(Text, nullable=True)
+    sync_cursor_json: Mapped[dict[str, Any]] = mapped_column(JSON, nullable=False, default=dict)
+    last_sync_status: Mapped[str] = mapped_column(String(32), nullable=False, default="ready")
 
 
 class CanonicalEntityORM(Base):
@@ -105,7 +114,7 @@ class EvidenceFindingORM(Base):
 
 
 class TradeObservationORM(Base):
-    """HS-coded Indian import observation distinguishing China from total imports."""
+    """HS-coded Indian trade observation distinguishing origin, flow direction & frequency."""
 
     __tablename__ = "trade_observations"
     __table_args__ = (
@@ -113,6 +122,8 @@ class TradeObservationORM(Base):
             "hs_code",
             "period",
             "origin_country",
+            "flow_direction",
+            "frequency",
             "is_illustrative",
             name="uq_trade_obs_natural_key",
         ),
@@ -126,12 +137,29 @@ class TradeObservationORM(Base):
     hs_revision: Mapped[str] = mapped_column(String(32), nullable=False)
     commodity_name: Mapped[str] = mapped_column(String(255), nullable=False)
     period: Mapped[str] = mapped_column(String(32), nullable=False, index=True)
+    frequency: Mapped[str] = mapped_column(String(16), nullable=False, default="annual", index=True)
+    flow_direction: Mapped[str] = mapped_column(
+        String(16), nullable=False, default="import", index=True
+    )
     origin_country: Mapped[str] = mapped_column(String(120), nullable=False)
+    partner_code: Mapped[str | None] = mapped_column(String(32), nullable=True)
     is_china: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
     import_value_usd: Mapped[float | None] = mapped_column(Float, nullable=True)
     import_value_inr_crore: Mapped[float | None] = mapped_column(Float, nullable=True)
     quantity: Mapped[float | None] = mapped_column(Float, nullable=True)
     quantity_unit: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    normalized_qty_tonnes: Mapped[float | None] = mapped_column(Float, nullable=True)
+    unit_value_usd_per_t: Mapped[float | None] = mapped_column(Float, nullable=True)
+    fx_rate_used: Mapped[float | None] = mapped_column(Float, nullable=True)
+    fx_source_id: Mapped[str | None] = mapped_column(String(120), nullable=True)
+    mirror_reported_usd: Mapped[float | None] = mapped_column(Float, nullable=True)
+    mirror_gap_pct: Mapped[float | None] = mapped_column(Float, nullable=True)
+    access_mechanism: Mapped[str] = mapped_column(
+        String(64), nullable=False, default="curated_fixture"
+    )
+    transformation_log_json: Mapped[list[str]] = mapped_column(
+        JSON, nullable=False, default=list
+    )
     china_share_pct: Mapped[float | None] = mapped_column(Float, nullable=True)
     yoy_growth_pct: Mapped[float | None] = mapped_column(Float, nullable=True)
     policy_levers_json: Mapped[list[str]] = mapped_column(JSON, nullable=False, default=list)
@@ -440,6 +468,108 @@ class ResearchHistoryORM(Base):
     unknowns_noted_json: Mapped[list[str]] = mapped_column(JSON, nullable=False, default=list)
     provider_used: Mapped[str] = mapped_column(String(64), nullable=False)
     is_illustrative: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, default=utc_now
+    )
+
+
+class ExternalSourceRegistryORM(Base):
+    """Canonical external source governance entry with access mechanism & licensing bounds."""
+
+    __tablename__ = "external_source_registry"
+
+    source_key: Mapped[str] = mapped_column(String(120), primary_key=True)
+    display_name: Mapped[str] = mapped_column(String(255), nullable=False)
+    domain: Mapped[str] = mapped_column(String(64), nullable=False, index=True)
+    authority: Mapped[str] = mapped_column(String(255), nullable=False)
+    base_url: Mapped[str] = mapped_column(Text, nullable=False)
+    access_mechanism: Mapped[str] = mapped_column(String(64), nullable=False)
+    license_classification: Mapped[str] = mapped_column(String(64), nullable=False)
+    auth_env_var: Mapped[str | None] = mapped_column(String(120), nullable=True)
+    cadence: Mapped[str] = mapped_column(String(32), nullable=False, default="monthly")
+    rate_limit_spec: Mapped[str] = mapped_column(String(255), nullable=False, default="none")
+    access_restriction_note: Mapped[str] = mapped_column(Text, nullable=False, default="")
+    is_enabled: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
+    last_sync_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    last_sync_status: Mapped[str] = mapped_column(String(32), nullable=False, default="never_run")
+    last_sync_summary: Mapped[str] = mapped_column(Text, nullable=False, default="")
+    cursor_state_json: Mapped[dict[str, Any]] = mapped_column(JSON, nullable=False, default=dict)
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, default=utc_now, onupdate=utc_now
+    )
+
+
+class ExternalSyncRunORM(Base):
+    """Immutable retrieval history row linking each external ingestion execution to provenance."""
+
+    __tablename__ = "external_sync_runs"
+
+    sync_run_id: Mapped[str] = mapped_column(String(120), primary_key=True)
+    source_key: Mapped[str] = mapped_column(
+        String(120),
+        ForeignKey("external_source_registry.source_key", ondelete="CASCADE"),
+        index=True,
+    )
+    endpoint_or_file: Mapped[str] = mapped_column(Text, nullable=False)
+    access_mechanism: Mapped[str] = mapped_column(String(64), nullable=False)
+    query_params_json: Mapped[dict[str, Any]] = mapped_column(JSON, nullable=False, default=dict)
+    content_hash: Mapped[str] = mapped_column(String(128), nullable=False, default="")
+    records_fetched: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    records_upserted: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    warnings_json: Mapped[list[str]] = mapped_column(JSON, nullable=False, default=list)
+    status: Mapped[str] = mapped_column(String(32), nullable=False, default="completed")
+    error_message: Mapped[str | None] = mapped_column(Text, nullable=True)
+    started_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    finished_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+
+
+class HsConcordanceORM(Base):
+    """Curated strategic HS catalog and HS 2012/2017/2022 -> India ITC-HS crosswalk."""
+
+    __tablename__ = "hs_concordance_catalog"
+
+    hs_code_8: Mapped[str] = mapped_column(String(32), primary_key=True)
+    hs6_code: Mapped[str] = mapped_column(String(16), nullable=False, index=True)
+    sector_vertical: Mapped[str] = mapped_column(String(64), nullable=False, index=True)
+    commodity_label: Mapped[str] = mapped_column(String(255), nullable=False)
+    hs2022_code: Mapped[str] = mapped_column(String(32), nullable=False)
+    hs2017_code: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    hs2012_code: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    split_merge_flag: Mapped[str] = mapped_column(
+        String(32), nullable=False, default="one_to_one"
+    )
+    concordance_note: Mapped[str] = mapped_column(Text, nullable=False, default="")
+    application_label: Mapped[str] = mapped_column(String(255), nullable=False)
+    buyer_sector_label: Mapped[str] = mapped_column(String(255), nullable=False)
+    policy_levers_json: Mapped[list[str]] = mapped_column(JSON, nullable=False, default=list)
+    opportunity_id: Mapped[str | None] = mapped_column(String(120), nullable=True)
+    is_active: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
+
+
+class PolicyRegulationORM(Base):
+    """Structured regulatory/policy notice (CPCB, MNRE, MHI, CBIC, BIS) gated for review."""
+
+    __tablename__ = "policy_regulations"
+
+    regulation_id: Mapped[str] = mapped_column(String(120), primary_key=True)
+    authority: Mapped[str] = mapped_column(String(64), nullable=False, index=True)
+    instrument_type: Mapped[str] = mapped_column(String(64), nullable=False, index=True)
+    title: Mapped[str] = mapped_column(String(500), nullable=False)
+    notification_ref: Mapped[str] = mapped_column(String(120), nullable=False)
+    effective_date: Mapped[date | None] = mapped_column(Date, nullable=True)
+    hs_codes_json: Mapped[list[str]] = mapped_column(JSON, nullable=False, default=list)
+    summary: Mapped[str] = mapped_column(Text, nullable=False)
+    obligation_or_rate: Mapped[str] = mapped_column(Text, nullable=False, default="")
+    source_id: Mapped[str] = mapped_column(
+        String(120), ForeignKey("source_records.source_id", ondelete="RESTRICT"), index=True
+    )
+    access_mechanism: Mapped[str] = mapped_column(
+        String(64), nullable=False, default="document_parse"
+    )
+    review_status: Mapped[str] = mapped_column(
+        String(32), nullable=False, default="needs_validation"
+    )
+    is_illustrative: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, default=utc_now
     )

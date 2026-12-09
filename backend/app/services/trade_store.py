@@ -51,6 +51,10 @@ def _upsert_source(db: Session, src: SourceRecordSchema) -> None:
                 license_notes=src.license_notes,
                 quality_tier=src.quality_tier,
                 limitations=src.limitations,
+                access_mechanism=src.access_mechanism,
+                license_classification=src.license_classification,
+                access_restriction_note=src.access_restriction_note,
+                last_sync_status=src.last_sync_status,
             )
         )
     else:
@@ -64,6 +68,10 @@ def _upsert_source(db: Session, src: SourceRecordSchema) -> None:
         existing.license_notes = src.license_notes
         existing.quality_tier = src.quality_tier
         existing.limitations = src.limitations
+        existing.access_mechanism = src.access_mechanism
+        existing.license_classification = src.license_classification
+        existing.access_restriction_note = src.access_restriction_note
+        existing.last_sync_status = src.last_sync_status
 
 
 def _upsert_trade_observation(db: Session, obs: TradeObservationSchema) -> None:
@@ -73,6 +81,8 @@ def _upsert_trade_observation(db: Session, obs: TradeObservationSchema) -> None:
             hs_code=obs.hs_code,
             period=obs.period,
             origin_country=obs.origin_country,
+            flow_direction=obs.flow_direction,
+            frequency=obs.frequency,
             is_illustrative=obs.is_illustrative,
         )
         .first()
@@ -86,12 +96,23 @@ def _upsert_trade_observation(db: Session, obs: TradeObservationSchema) -> None:
                 hs_revision=obs.hs_revision,
                 commodity_name=obs.commodity_name,
                 period=obs.period,
+                frequency=obs.frequency,
+                flow_direction=obs.flow_direction,
                 origin_country=obs.origin_country,
+                partner_code=obs.partner_code,
                 is_china=obs.is_china,
                 import_value_usd=obs.import_value_usd,
                 import_value_inr_crore=obs.import_value_inr_crore,
                 quantity=obs.quantity,
                 quantity_unit=obs.quantity_unit,
+                normalized_qty_tonnes=obs.normalized_qty_tonnes,
+                unit_value_usd_per_t=obs.unit_value_usd_per_t,
+                fx_rate_used=obs.fx_rate_used,
+                fx_source_id=obs.fx_source_id,
+                mirror_reported_usd=obs.mirror_reported_usd,
+                mirror_gap_pct=obs.mirror_gap_pct,
+                access_mechanism=obs.access_mechanism,
+                transformation_log_json=obs.transformation_log,
                 china_share_pct=obs.china_share_pct,
                 yoy_growth_pct=obs.yoy_growth_pct,
                 policy_levers_json=obs.policy_levers,
@@ -104,11 +125,20 @@ def _upsert_trade_observation(db: Session, obs: TradeObservationSchema) -> None:
     else:
         existing.hs_revision = obs.hs_revision
         existing.commodity_name = obs.commodity_name
+        existing.partner_code = obs.partner_code
         existing.is_china = obs.is_china
         existing.import_value_usd = obs.import_value_usd
         existing.import_value_inr_crore = obs.import_value_inr_crore
         existing.quantity = obs.quantity
         existing.quantity_unit = obs.quantity_unit
+        existing.normalized_qty_tonnes = obs.normalized_qty_tonnes
+        existing.unit_value_usd_per_t = obs.unit_value_usd_per_t
+        existing.fx_rate_used = obs.fx_rate_used
+        existing.fx_source_id = obs.fx_source_id
+        existing.mirror_reported_usd = obs.mirror_reported_usd
+        existing.mirror_gap_pct = obs.mirror_gap_pct
+        existing.access_mechanism = obs.access_mechanism
+        existing.transformation_log_json = obs.transformation_log
         existing.china_share_pct = obs.china_share_pct
         existing.yoy_growth_pct = obs.yoy_growth_pct
         existing.policy_levers_json = obs.policy_levers
@@ -268,12 +298,23 @@ def load_trade_observations_from_db(db: Session) -> list[TradeObservationSchema]
                 hs_revision=obs.hs_revision,
                 commodity_name=obs.commodity_name,
                 period=obs.period,
+                frequency="monthly" if obs.frequency == "monthly" else "annual",
+                flow_direction="export" if obs.flow_direction == "export" else "import",
                 origin_country=obs.origin_country,
+                partner_code=obs.partner_code,
                 is_china=obs.is_china,
                 import_value_usd=obs.import_value_usd,
                 import_value_inr_crore=obs.import_value_inr_crore,
                 quantity=obs.quantity,
                 quantity_unit=obs.quantity_unit,
+                normalized_qty_tonnes=obs.normalized_qty_tonnes,
+                unit_value_usd_per_t=obs.unit_value_usd_per_t,
+                fx_rate_used=obs.fx_rate_used,
+                fx_source_id=obs.fx_source_id,
+                mirror_reported_usd=obs.mirror_reported_usd,
+                mirror_gap_pct=obs.mirror_gap_pct,
+                access_mechanism=obs.access_mechanism,
+                transformation_log=list(obs.transformation_log_json),
                 china_share_pct=obs.china_share_pct,
                 yoy_growth_pct=obs.yoy_growth_pct,
                 policy_levers=list(obs.policy_levers_json),
@@ -398,6 +439,10 @@ def load_sources_from_db(db: Session) -> list[SourceRecordSchema]:
                 quality_tier=src.quality_tier,  # type: ignore[arg-type]
                 limitations=src.limitations,
                 freshness=compute_freshness_state(retrieved_utc, cadence, now=now),
+                access_mechanism=src.access_mechanism,
+                license_classification=src.license_classification,
+                access_restriction_note=src.access_restriction_note,
+                last_sync_status=src.last_sync_status,
             )
         )
     return results

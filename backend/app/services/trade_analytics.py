@@ -1,0 +1,288 @@
+"""Deterministic Python trade analytics: CAGR, HHI, RCA, trade balance, unit value & mirror."""
+
+from __future__ import annotations
+
+import re
+from collections import defaultdict
+from datetime import UTC, datetime
+
+from app.schemas.domain import (
+    TradeAnalyticsResponse,
+    TradeCorridorAnalyticsItemSchema,
+    TradeObservationSchema,
+)
+from app.services.hs_catalog import lookup_catalog_spec
+
+
+def _extract_period_year(period: str) -> int | None:
+    """Parse sortable numeric year from CY (2024), YYYYMM (202405), or FY26-H1."""
+    clean = period.strip().upper()
+    m_cy = re.match(r"^(?:CY)?(20\d{2})(?:\d{2})?$", clean)
+    if m_cy:
+        return int(m_cy.group(1))
+    m_fy = re.match(r"^FY(\d{2})", clean)
+    if m_fy:
+        return 2000 + int(m_fy.group(1))
+    return None
+
+
+def compute_cagr_pct(
+    start_value: float,
+    end_value: float,
+    years_elapsed: int | float,
+) -> float | None:
+    """Compute Compound Annual Growth Rate (%) cleanly; returns None when undefined."""
+    if start_value <= 0.0 or end_value <= 0.0 or years_elapsed <= 0:
+        return None
+    cagr = ((end_value / start_value) ** (1.0 / years_elapsed)) - 1.0
+    return round(cagr * 100.0, 2)
+
+
+def compute_hhi_from_values(partner_values: dict[str, float]) -> float | None:
+    """Compute Herfindahl-Hirschman Index (0..10,000 scale) from partner USD flows."""
+    positive = {k: v for k, v in partner_values.items() if v > 0.0}
+    total = sum(positive.values())
+    if total <= 0.0:
+        return None
+    shares_pct = [(val / total) * 100.0 for val in positive.values()]
+    return round(sum(s * s for s in shares_pct), 1)
+
+
+def compute_rca_index(
+    india_hs_export_usd: float | None,
+    india_total_exports_usd: float | None,
+    world_hs_export_usd: float | None,
+    world_total_exports_usd: float | None,
+) -> tuple[float | None, str]:
+    """Compute Balassa Revealed Comparative Advantage (RCA) when denominators exist."""
+    if (
+        india_hs_export_usd is None
+        or india_total_exports_usd is None
+        or world_hs_export_usd is None
+        or world_total_exports_usd is None
+    ):
+        return (
+            None,
+            "RCA requires India total merchandise exports and global HS export benchmarks.",
+        )
+    if india_total_exports_usd <= 0 or world_hs_export_usd <= 0 or world_total_exports_usd <= 0:
+        return None, "Invalid zero benchmark denominator for RCA computation."
+
+    india_share = india_hs_export_usd / india_total_exports_usd
+    world_share = world_hs_export_usd / world_total_exports_usd
+    if world_share <= 0:
+        return None, "Zero global HS share denominator."
+    return round(india_share / world_share, 3), "Balassa RCA computed against global benchmark."
+
+
+def compute_mirror_discrepancy_pct(
+    reporter_import_usd: float | None,
+    partner_reported_export_usd: float | None,
+) -> float | None:
+    """Compare India CIF import against partner FOB export: (M_india - X_partner) / X_partner."""
+    if (
+        reporter_import_usd is None
+        or partner_reported_export_usd is None
+        or partner_reported_export_usd <= 0.0
+    ):
+        return None
+    return round(
+        ((reporter_import_usd - partner_reported_export_usd) / partner_reported_export_usd)
+        * 100.0,
+        2,
+    )
+
+
+def compute_corridor_analytics(
+    observations: list[TradeObservationSchema],
+    *,
+    sector_vertical: str | None = None,
+    include_illustrative: bool = True,
+    india_total_exports_usd: float | None = None,
+    world_hs_exports_map: dict[str, tuple[float, float]] | None = None,
+) -> TradeAnalyticsResponse:
+    """Compute per-HS-code deterministic trade analytics from stored observations."""
+    filtered = [
+        o
+        for o in observations
+        if (include_illustrative or not o.is_illustrative)
+        and not o.origin_country.casefold().startswith("world")
+    ]
+    by_hs: dict[str, list[TradeObservationSchema]] = defaultdict(list)
+    for obs in filtered:
+        spec = lookup_catalog_spec(obs.hs_code)
+        vertical = spec.sector_vertical if spec else "other"
+        if sector_vertical and sector_vertical != "all" and vertical != sector_vertical:
+            continue
+        by_hs[obs.hs_code].append(obs)
+
+    items: list[TradeCorridorAnalyticsItemSchema] = []
+    for hs_code in sorted(by_hs.keys()):
+        obs_list = by_hs[hs_code]
+        spec = lookup_catalog_spec(hs_code)
+        vertical = spec.sector_vertical if spec else "other"
+        commodity_name = spec.commodity_label if spec else obs_list[0].commodity_name
+        concordance_flag = spec.split_merge_flag if spec else "one_to_one"
+
+        annual_imports: dict[str, list[TradeObservationSchema]] = defaultdict(list)
+        all_periods: set[str] = set()
+        for o in obs_list:
+            all_periods.add(o.period)
+            if o.flow_direction == "import" and o.frequency == "annual":
+                annual_imports[o.period].append(o)
+
+        latest_period = sorted(all_periods, reverse=True)[0]
+        latest_scope = [o for o in obs_list if o.period == latest_period]
+        imports_latest = [o for o in latest_scope if o.flow_direction == "import"]
+        exports_latest = [o for o in latest_scope if o.flow_direction == "export"]
+
+        # Prefer live non-illustrative rows when both exist for the same latest period
+        if any(not o.is_illustrative for o in imports_latest):
+            imports_latest = [o for o in imports_latest if not o.is_illustrative]
+        if any(not o.is_illustrative for o in exports_latest):
+            exports_latest = [o for o in exports_latest if not o.is_illustrative]
+
+        partner_imp_map: dict[str, float] = defaultdict(float)
+        china_imp = 0.0
+        row_imp = 0.0
+        norm_tonnes_sum = 0.0
+        has_tonnes = False
+        mirror_sum = 0.0
+        has_mirror = False
+
+        for o in imports_latest:
+            val = o.import_value_usd or 0.0
+            partner_imp_map[o.origin_country] += val
+            if o.is_china:
+                china_imp += val
+            else:
+                row_imp += val
+            if o.normalized_qty_tonnes is not None:
+                norm_tonnes_sum += o.normalized_qty_tonnes
+                has_tonnes = True
+            if o.mirror_reported_usd is not None:
+                mirror_sum += o.mirror_reported_usd
+                has_mirror = True
+
+        total_imp = china_imp + row_imp
+        china_share = round((china_imp / total_imp) * 100.0, 1) if total_imp > 0.0 else None
+        unit_val = (
+            round(total_imp / norm_tonnes_sum, 2)
+            if has_tonnes and norm_tonnes_sum > 0.0 and total_imp > 0.0
+            else None
+        )
+
+        total_exp: float | None = None
+        trade_balance: float | None = None
+        if exports_latest:
+            total_exp = round(sum(o.import_value_usd or 0.0 for o in exports_latest), 2)
+            trade_balance = round(total_exp - total_imp, 2)
+
+        partner_keys = set(partner_imp_map.keys())
+        if not partner_imp_map or total_imp <= 0.0:
+            hhi_score = None
+            hhi_basis = "insufficient_data"
+        elif any("rest of world" in k.casefold() for k in partner_keys) and len(partner_keys) <= 2:
+            hhi_score = compute_hhi_from_values(partner_imp_map)
+            hhi_basis = "lower_bound_china_vs_row"
+        else:
+            hhi_score = compute_hhi_from_values(partner_imp_map)
+            hhi_basis = "full_partner_disaggregation"
+
+        # Multi-year CAGR across clean annual import totals
+        period_totals: list[tuple[int, str, float]] = []
+        for p, rows in annual_imports.items():
+            yr = _extract_period_year(p)
+            if yr is None:
+                continue
+            live_rows = [r for r in rows if not r.is_illustrative] or rows
+            s_val = sum(r.import_value_usd or 0.0 for r in live_rows)
+            if s_val > 0:
+                period_totals.append((yr, p, s_val))
+        period_totals.sort(key=lambda item: item[0])
+
+        cagr_pct: float | None = None
+        cagr_periods_used: str | None = None
+        if len(period_totals) >= 2 and period_totals[-1][0] > period_totals[0][0]:
+            start_yr, start_lbl, start_v = period_totals[0]
+            end_yr, end_lbl, end_v = period_totals[-1]
+            cagr_periods_used = f"{start_lbl}..{end_lbl}"
+            if concordance_flag != "one_to_one" and start_yr < 2022 <= end_yr:
+                cagr_note = (
+                    "HS 2017->2022 structural split crosses series boundary; aggregate under "
+                    "legacy heading before interpreting CAGR."
+                )
+            else:
+                cagr_pct = compute_cagr_pct(start_v, end_v, end_yr - start_yr)
+                cagr_note = (
+                    f"Computed across {end_yr - start_yr} annual steps ({cagr_periods_used})."
+                )
+        else:
+            cagr_note = "Requires >=2 distinct annual import periods."
+
+        world_hs_exp, world_tot_exp = (
+            world_hs_exports_map.get(hs_code, (None, None))
+            if world_hs_exports_map
+            else (None, None)
+        )
+        rca_index, rca_note = compute_rca_index(
+            india_hs_export_usd=total_exp,
+            india_total_exports_usd=india_total_exports_usd,
+            world_hs_export_usd=world_hs_exp,
+            world_total_exports_usd=world_tot_exp,
+        )
+
+        mirror_reported = round(mirror_sum, 2) if has_mirror else None
+        mirror_gap = compute_mirror_discrepancy_pct(
+            china_imp if has_mirror and china_imp > 0 else total_imp,
+            mirror_reported,
+        )
+
+        sorted_periods = sorted(all_periods)
+        period_range = (
+            sorted_periods[0]
+            if len(sorted_periods) == 1
+            else f"{sorted_periods[0]} .. {sorted_periods[-1]}"
+        )
+        items.append(
+            TradeCorridorAnalyticsItemSchema(
+                hs_code=hs_code,
+                commodity_name=commodity_name,
+                sector_vertical=vertical,
+                period_range=period_range,
+                latest_period=latest_period,
+                total_import_usd=round(total_imp, 2),
+                total_export_usd=total_exp,
+                trade_balance_usd=trade_balance,
+                china_import_usd=round(china_imp, 2),
+                rest_of_world_import_usd=round(row_imp, 2),
+                china_share_pct=china_share,
+                normalized_import_tonnes=round(norm_tonnes_sum, 4) if has_tonnes else None,
+                unit_value_usd_per_t=unit_val,
+                hhi_score=hhi_score,
+                hhi_basis=hhi_basis,  # type: ignore[arg-type]
+                cagr_pct=cagr_pct,
+                cagr_periods_used=cagr_periods_used,
+                cagr_note=cagr_note,
+                rca_index=rca_index,
+                rca_note=rca_note,
+                mirror_reported_usd=mirror_reported,
+                mirror_gap_pct=mirror_gap,
+                concordance_flag=concordance_flag,
+                has_live_data=any(not o.is_illustrative for o in obs_list),
+            )
+        )
+
+    return TradeAnalyticsResponse(
+        generated_at=datetime.now(UTC),
+        corridor_count=len(items),
+        items=items,
+        methodology_notes=[
+            "All trade indicators computed deterministically in Python from stored observations.",
+            (
+                "HHI flags 'lower_bound_china_vs_row' when partner rows are bucketed as "
+                "China vs Rest of World."
+            ),
+            "Missing export, weight, or global denominator fields stay explicit None (unknown).",
+        ],
+    )

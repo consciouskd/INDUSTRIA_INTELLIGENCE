@@ -70,6 +70,10 @@ class SourceRecordSchema(BaseModel):
     )
     limitations: str = ""
     freshness: FreshnessState = "fresh"
+    access_mechanism: str = "curated_fixture"
+    license_classification: str = "open_public"
+    access_restriction_note: str | None = None
+    last_sync_status: str = "ready"
 
 
 class CanonicalEntitySchema(BaseModel):
@@ -134,12 +138,23 @@ class TradeObservationSchema(BaseModel):
     hs_revision: str
     commodity_name: str
     period: str
+    frequency: Literal["annual", "monthly"] = "annual"
+    flow_direction: Literal["import", "export"] = "import"
     origin_country: str
+    partner_code: str | None = None
     is_china: bool
     import_value_usd: float | None = None
     import_value_inr_crore: float | None = None
     quantity: float | None = None
     quantity_unit: str | None = None
+    normalized_qty_tonnes: float | None = None
+    unit_value_usd_per_t: float | None = None
+    fx_rate_used: float | None = None
+    fx_source_id: str | None = None
+    mirror_reported_usd: float | None = None
+    mirror_gap_pct: float | None = None
+    access_mechanism: str = "curated_fixture"
+    transformation_log: list[str] = Field(default_factory=list)
     china_share_pct: float | None = Field(default=None, ge=0.0, le=100.0)
     yoy_growth_pct: float | None = None
     policy_levers: list[str] = Field(default_factory=list)
@@ -1028,3 +1043,142 @@ class FeasibilityContextResponse(BaseModel):
     required_measurements: list[str] = Field(default_factory=list)
     cluster_presets: list[ClusterBenchmarkPresetSchema] = Field(default_factory=list)
     saved_scenarios: list[FeasibilityScenarioDetailSchema] = Field(default_factory=list)
+
+
+SectorVertical = Literal[
+    "li_ion_battery",
+    "solar_pv",
+    "critical_minerals",
+    "copper_alu_silver_ree",
+    "ewaste_pcb",
+]
+
+
+class ExternalSourceRegistrySchema(BaseModel):
+    """External data source governance record with licensing and sync state."""
+
+    source_key: str
+    display_name: str
+    domain: str
+    authority: str
+    base_url: str
+    access_mechanism: str
+    license_classification: str
+    auth_env_var: str | None = None
+    cadence: Cadence = "monthly"
+    rate_limit_spec: str
+    access_restriction_note: str
+    is_enabled: bool = True
+    auth_configured: bool = False
+    last_sync_at: datetime | None = None
+    last_sync_status: str = "never_run"
+    last_sync_summary: str = ""
+    freshness: FreshnessState = "unknown"
+    cursor_state: dict[str, str] = Field(default_factory=dict)
+
+
+class ExternalSyncRunSchema(BaseModel):
+    """Auditable retrieval history row for external source ingestion."""
+
+    sync_run_id: str
+    source_key: str
+    endpoint_or_file: str
+    access_mechanism: str
+    query_params: dict[str, str] = Field(default_factory=dict)
+    content_hash: str
+    records_fetched: int
+    records_upserted: int
+    warnings: list[str] = Field(default_factory=list)
+    status: str
+    error_message: str | None = None
+    started_at: datetime
+    finished_at: datetime
+
+
+class HsConcordanceItemSchema(BaseModel):
+    """Strategic HS corridor with multi-revision concordance metadata."""
+
+    hs_code_8: str
+    hs6_code: str
+    sector_vertical: SectorVertical
+    commodity_label: str
+    hs2022_code: str
+    hs2017_code: str | None = None
+    hs2012_code: str | None = None
+    split_merge_flag: Literal["one_to_one", "split_from_prior", "new_in_hs2022"] = "one_to_one"
+    concordance_note: str
+    application_label: str
+    buyer_sector_label: str
+    policy_levers: list[str] = Field(default_factory=list)
+    opportunity_id: str | None = None
+    is_active: bool = True
+
+
+class HsConcordanceResolutionSchema(BaseModel):
+    """Lookup response normalizing historical/6-digit HS codes to HS 2022 targets."""
+
+    query_code: str
+    matched: bool
+    exact_match: HsConcordanceItemSchema | None = None
+    related_hs2022_targets: list[HsConcordanceItemSchema] = Field(default_factory=list)
+    resolution_note: str
+
+
+class TradeCorridorAnalyticsItemSchema(BaseModel):
+    """Deterministic trade analytics per strategic HS code (no fabricated estimates)."""
+
+    hs_code: str
+    commodity_name: str
+    sector_vertical: str
+    period_range: str
+    latest_period: str
+    total_import_usd: float
+    total_export_usd: float | None = None
+    trade_balance_usd: float | None = None
+    china_import_usd: float
+    rest_of_world_import_usd: float
+    china_share_pct: float | None = None
+    normalized_import_tonnes: float | None = None
+    unit_value_usd_per_t: float | None = None
+    hhi_score: float | None = None
+    hhi_basis: Literal[
+        "full_partner_disaggregation",
+        "lower_bound_china_vs_row",
+        "insufficient_data",
+    ] = "insufficient_data"
+    cagr_pct: float | None = None
+    cagr_periods_used: str | None = None
+    cagr_note: str
+    rca_index: float | None = None
+    rca_note: str
+    mirror_reported_usd: float | None = None
+    mirror_gap_pct: float | None = None
+    concordance_flag: str = "one_to_one"
+    has_live_data: bool = False
+
+
+class TradeAnalyticsResponse(BaseModel):
+    """Aggregated deterministic trade analytics across strategic HS corridors."""
+
+    generated_at: datetime
+    corridor_count: int
+    items: list[TradeCorridorAnalyticsItemSchema] = Field(default_factory=list)
+    methodology_notes: list[str] = Field(default_factory=list)
+
+
+class PolicyRegulationSchema(BaseModel):
+    """Structured regulatory/compliance policy notice with explicit access mode."""
+
+    regulation_id: str
+    authority: Literal["CPCB", "MNRE", "MHI", "CBIC", "BIS"]
+    instrument_type: Literal["epr", "almm", "pli", "customs_tariff", "qco"]
+    title: str
+    notification_ref: str
+    effective_date: date | None = None
+    hs_codes: list[str] = Field(default_factory=list)
+    summary: str
+    obligation_or_rate: str
+    source_id: str
+    access_mechanism: str
+    review_status: Literal["needs_validation", "validated", "rejected"] = "needs_validation"
+    is_illustrative: bool = False

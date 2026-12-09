@@ -25,6 +25,7 @@ from app.connectors.ibm_minerals import (
     normalize_ibm_row,
     parse_ibm_csv_text,
     parse_ibm_xlsx_bytes,
+    resolve_ibm_mineral,
 )
 from app.connectors.usgs_mcs import (
     USGS_MCS_2025_ITEM_ID,
@@ -38,9 +39,12 @@ from app.models.entities import (
     EvidenceFindingORM,
     ExternalSourceRegistryORM,
     ExternalSyncRunORM,
+    PolicyRegulationORM,
     SourceRecordORM,
 )
 from app.schemas.domain import (
+    AuctionBlockImportRequest,
+    AuctionBlockImportResponse,
     CanonicalEntitySchema,
     EvidenceFindingSchema,
     IbmFindingSummaryItem,
@@ -1093,6 +1097,22 @@ def build_ibm_minerals_status(db: Session) -> IbmMineralsStatusResponse:
         for f in ibm_findings
     ]
 
+    ncmm_policies_count = (
+        db.query(PolicyRegulationORM)
+        .filter(PolicyRegulationORM.authority == "MINISTRY_OF_MINES")
+        .count()
+    )
+    auction_blocks_count = (
+        db.query(EvidenceFindingORM)
+        .filter(EvidenceFindingORM.finding_id.like("find-ncmm-auction-%"))
+        .count()
+    )
+    kabil_disclosures_count = (
+        db.query(EvidenceFindingORM)
+        .filter(EvidenceFindingORM.category == "kabil_overseas_mineral_disclosure")
+        .count()
+    )
+
     return IbmMineralsStatusResponse(
         generated_at=datetime.now(UTC),
         sources=source_items,
@@ -1100,6 +1120,9 @@ def build_ibm_minerals_status(db: Session) -> IbmMineralsStatusResponse:
         needs_validation_count=sum(1 for f in ibm_findings if f.status == "needs_validation"),
         validated_count=sum(1 for f in ibm_findings if f.status == "validated"),
         findings=finding_items,
+        ncmm_policies_count=ncmm_policies_count,
+        auction_blocks_count=auction_blocks_count,
+        kabil_disclosures_count=kabil_disclosures_count,
         methodology_notes=[
             "IBM IMYB & NMI remain IMPORT_BASED (document_parse); never conflated with LIVE APIs.",
             "Indian FY (Apr-Mar) and NMI as-on dates stay separate from USGS CY series.",
@@ -1108,5 +1131,203 @@ def build_ibm_minerals_status(db: Session) -> IbmMineralsStatusResponse:
                 "ore_tonnes and contained_metal_tonnes never combine without "
                 "validated grade conversion."
             ),
+            "Composite Licence (CL) auction blocks stay gated as exploration_stage_only.",
         ],
+    )
+
+
+def ingest_ncmm_auction_block(
+    db: Session,
+    payload: AuctionBlockImportRequest,
+) -> AuctionBlockImportResponse:
+    """Ingest critical mineral auction block status (CL vs ML, G2-G4) at needs_validation."""
+    started = datetime.now(UTC)
+    ensure_registry_and_catalog_seeded(db)
+
+    resolved = resolve_ibm_mineral(payload.mineral)
+    if resolved is None:
+        raise ValueError(
+            f"ambiguous_mineral_mapping: '{payload.mineral}' is not a mapped strategic mineral."
+        )
+    mineral_slug, mineral_label, entity_id = resolved
+
+    _upsert_canonical_entity(
+        db,
+        CanonicalEntitySchema(
+            entity_id=entity_id,
+            entity_type="material",
+            canonical_name=mineral_label,
+            aliases=[mineral_slug, mineral_label],
+            metadata={"corridor": "corridor_critical_minerals", "auction_tracked": True},
+        ),
+    )
+
+    warnings: list[str] = []
+    if payload.licence_type == "CL":
+        stage_cat = "indian_mineral_resource"
+        warnings.append(
+            f"Composite Licence (CL, {payload.exploration_stage}) is exploration-stage only; "
+            "never treat as Mining Lease (ML) reserve or operating production."
+        )
+    else:
+        stage_cat = (
+            "indian_mineral_resource"
+            if payload.exploration_stage in {"G3", "G4"}
+            else "indian_mineral_auction_block"
+        )
+        if payload.exploration_stage in {"G3", "G4"}:
+            warnings.append(
+                f"Mining Lease notice carries {payload.exploration_stage} stage; requires UNFC "
+                "E1+F1 verification before reserve classification."
+            )
+
+    raw_sig = (
+        f"{payload.mineral}|{payload.block_name}|{payload.state}|"
+        f"{payload.tranche}|{payload.licence_type}|{payload.exploration_stage}|"
+        f"{payload.auction_status}"
+    )
+    digest = hashlib.sha256(raw_sig.encode("utf-8")).hexdigest()
+    content_hash = f"sha256:{digest}"
+    source_id = f"src-ncmm-auction-{digest[:12]}"
+    finding_id = (
+        f"find-ncmm-auction-{mineral_slug}-{_slugify(payload.block_name)[:20]}-"
+        f"{_slugify(payload.tranche)[:10]}"
+    )[:118]
+    pub_date = payload.publication_date or started.date()
+
+    if db.get(SourceRecordORM, source_id) is None:
+        _upsert_source(
+            db,
+            SourceRecordSchema(
+                source_id=source_id,
+                title=f"Ministry of Mines Auction ({payload.tranche}): {payload.block_name}",
+                publisher="Ministry of Mines, Govt. of India (NCMM / e-Auction)",
+                source_type="official_report",
+                source_url=payload.source_url,
+                canonical_url=f"{payload.source_url}#auction={digest[:12]}",
+                publication_date=pub_date,
+                retrieved_at=started,
+                language="en",
+                content_hash=content_hash,
+                license_note=(
+                    "Official Ministry of Mines auction notice (IMPORT_BASED document_parse)."
+                ),
+                reliability_score=0.88,
+                freshness_status="fresh",
+                is_illustrative=False,
+            ),
+        )
+
+    bidder_note = (
+        f"; preferred_bidder='{payload.preferred_bidder}'"
+        if payload.preferred_bidder
+        else ""
+    )
+    _upsert_finding(
+        db,
+        EvidenceFindingSchema(
+            finding_id=finding_id,
+            agent_id=AGENT_ID,
+            run_id=f"run-ncmm-{digest[:8]}",
+            opportunity_id=None,
+            title=(
+                f"Mines Auction ({payload.tranche}): {payload.block_name} "
+                f"[{payload.licence_type} · {payload.exploration_stage}]"
+            ),
+            summary=(
+                f"{mineral_label} block '{payload.block_name}' in {payload.state}: "
+                f"licence={payload.licence_type}, stage={payload.exploration_stage}, "
+                f"status={payload.auction_status}{bidder_note}."
+            ),
+            category=stage_cat,
+            geography=f"India - {payload.state}",
+            entity_ids=[entity_id],
+            claim_type="official_statistic",
+            claim=(
+                f"{payload.tranche} {payload.licence_type} ({payload.exploration_stage}) "
+                f"auction status={payload.auction_status} for {mineral_label}"
+            ),
+            value_text=None,
+            unit=f"{payload.licence_type}_{payload.exploration_stage}",
+            period=payload.tranche,
+            event_date=pub_date,
+            source_id=source_id,
+            source_url=payload.source_url,
+            source_title=f"Ministry of Mines Auction ({payload.tranche}): {payload.block_name}",
+            publisher="Ministry of Mines, Govt. of India",
+            retrieved_at=started,
+            evidence_excerpt_or_location=(
+                f"tranche='{payload.tranche}'; block='{payload.block_name}'; "
+                f"licence={payload.licence_type}; stage={payload.exploration_stage}; "
+                f"status={payload.auction_status}{bidder_note}"
+            ),
+            source_quality="Official Ministry of Mines auction record (awaiting validation)",
+            confidence_score=0.75 if payload.licence_type == "CL" else 0.82,
+            confidence_rationale=(
+                "Traceable Ministry of Mines tranche record; CL blocks gated as exploration-only."
+            ),
+            limitations=" | ".join(
+                warnings
+                or [
+                    "Auction award/notification does not equal active mine production or "
+                    "commissioned refining capacity."
+                ]
+            ),
+            conflicts=[],
+            next_validation_step=(
+                "Confirm block licence grant, EC/FC clearances & UNFC dossier via finding review."
+            ),
+            status="needs_validation",
+            is_illustrative=False,
+        ),
+    )
+
+    sync_run = record_external_sync_run(
+        db,
+        source_key="src-reg-minmines-ncmm",
+        endpoint_or_file=payload.source_url,
+        access_mechanism="document_parse",
+        query_params={
+            "tranche": payload.tranche,
+            "licence_type": payload.licence_type,
+            "exploration_stage": payload.exploration_stage,
+        },
+        content_hash=content_hash,
+        records_fetched=1,
+        records_upserted=1,
+        warnings=warnings,
+        status="completed",
+        started_at=started,
+        finished_at=datetime.now(UTC),
+    )
+
+    db.add(
+        AuditEventORM(
+            event_id=f"aud-ncmm-{uuid4().hex[:8]}",
+            entity_type="finding",
+            entity_id=finding_id,
+            action="ncmm_auction_block_ingested",
+            actor="agent_6_ncmm_governance",
+            detail=(
+                f"Ingested {payload.tranche} block '{payload.block_name}' "
+                f"({payload.licence_type}/{payload.exploration_stage}, "
+                f"status={payload.auction_status})."
+            ),
+            created_at=datetime.now(UTC),
+        )
+    )
+    db.commit()
+
+    return AuctionBlockImportResponse(
+        sync_run_id=sync_run.sync_run_id,
+        source_id=source_id,
+        finding_id=finding_id,
+        mineral_slug=mineral_slug,
+        licence_type=payload.licence_type,
+        exploration_stage=payload.exploration_stage,
+        stage_category=stage_cat,
+        status="needs_validation",
+        content_hash=content_hash,
+        warnings=warnings,
+        is_illustrative=False,
     )

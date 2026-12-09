@@ -627,7 +627,7 @@ class ResearchSyncResponse(BaseModel):
 class FilingImportRequest(BaseModel):
     """Manual or document-parsed BSE/NSE corporate disclosure or IPO patent entry."""
 
-    filing_authority: Literal["bse_nse", "ipo_india", "company_disclosure"]
+    filing_authority: Literal["bse_nse", "ipo_india", "company_disclosure", "kabil_disclosure"]
     entity_name: str = Field(min_length=2, max_length=200)
     reference_code: str = Field(min_length=2, max_length=120)
     title: str = Field(min_length=5, max_length=400)
@@ -1258,8 +1258,10 @@ class PolicyRegulationSchema(BaseModel):
     """Structured regulatory/compliance policy notice with explicit access mode."""
 
     regulation_id: str
-    authority: Literal["CPCB", "MNRE", "MHI", "CBIC", "BIS"]
-    instrument_type: Literal["epr", "almm", "pli", "customs_tariff", "qco"]
+    authority: Literal["CPCB", "MNRE", "MHI", "CBIC", "BIS", "MINISTRY_OF_MINES"]
+    instrument_type: Literal[
+        "epr", "almm", "pli", "customs_tariff", "qco", "ncmm", "mineral_auction"
+    ]
     title: str
     notification_ref: str
     effective_date: date | None = None
@@ -1275,8 +1277,10 @@ class PolicyRegulationSchema(BaseModel):
 class PolicyParseRequest(BaseModel):
     """Official policy notification text/CSV/HTML excerpt for deterministic parsing."""
 
-    authority: Literal["CPCB", "MNRE", "MHI", "CBIC", "BIS"]
-    instrument_type: Literal["epr", "almm", "pli", "customs_tariff", "qco"]
+    authority: Literal["CPCB", "MNRE", "MHI", "CBIC", "BIS", "MINISTRY_OF_MINES"]
+    instrument_type: Literal[
+        "epr", "almm", "pli", "customs_tariff", "qco", "ncmm", "mineral_auction"
+    ]
     title: str = Field(min_length=5, max_length=400)
     notification_ref: str = Field(min_length=2, max_length=120)
     source_url: str = Field(min_length=8, max_length=1000)
@@ -1467,8 +1471,39 @@ class IbmFindingSummaryItem(BaseModel):
     is_illustrative: bool = False
 
 
+class AuctionBlockImportRequest(BaseModel):
+    """Critical mineral auction block status (Composite Licence CL vs Mining Lease ML)."""
+
+    mineral: str = Field(min_length=2, max_length=120)
+    block_name: str = Field(min_length=2, max_length=240)
+    state: str = Field(min_length=2, max_length=120)
+    tranche: str = Field(min_length=1, max_length=64)
+    licence_type: Literal["CL", "ML"]
+    exploration_stage: Literal["G1", "G2", "G3", "G4"]
+    auction_status: Literal["notified", "preferred_bidder_selected", "annulled", "awarded"]
+    preferred_bidder: str | None = Field(default=None, max_length=200)
+    source_url: str = Field(default="https://mines.gov.in/", min_length=8, max_length=500)
+    publication_date: date | None = None
+
+
+class AuctionBlockImportResponse(BaseModel):
+    """Persisted critical mineral auction block finding & governance status."""
+
+    sync_run_id: str
+    source_id: str
+    finding_id: str
+    mineral_slug: str
+    licence_type: Literal["CL", "ML"]
+    exploration_stage: Literal["G1", "G2", "G3", "G4"]
+    stage_category: str
+    status: Literal["needs_validation"] = "needs_validation"
+    content_hash: str
+    warnings: list[str] = Field(default_factory=list)
+    is_illustrative: bool = False
+
+
 class IbmMineralsStatusResponse(BaseModel):
-    """Consolidated Agent 6.2A IBM Indian mineral ingestion & validation status."""
+    """Consolidated Agent 6.2A/6.2B Indian mineral, NCMM, auction & KABIL status."""
 
     generated_at: datetime
     sources: list[IbmSourceStatusItem] = Field(default_factory=list)
@@ -1476,4 +1511,7 @@ class IbmMineralsStatusResponse(BaseModel):
     needs_validation_count: int = 0
     validated_count: int = 0
     findings: list[IbmFindingSummaryItem] = Field(default_factory=list)
+    ncmm_policies_count: int = 0
+    auction_blocks_count: int = 0
+    kabil_disclosures_count: int = 0
     methodology_notes: list[str] = Field(default_factory=list)

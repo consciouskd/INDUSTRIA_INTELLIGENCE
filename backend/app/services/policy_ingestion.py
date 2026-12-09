@@ -34,6 +34,7 @@ _AUTHORITY_TO_SOURCE_KEY: dict[str, str] = {
     "MHI": "src-reg-mhi-pli-acc",
     "CBIC": "src-reg-cbic-tariff",
     "BIS": "src-reg-bis-qco",
+    "MINISTRY_OF_MINES": "src-reg-minmines-ncmm",
 }
 
 _HS6_MAP: dict[str, str] = {s.hs6_code: s.hs_code_8 for s in STRATEGIC_HS_CATALOG}
@@ -307,6 +308,15 @@ def parse_and_ingest_policy_document(
     hs_codes, standards, rates = extract_policy_signals(
         payload.document_text, payload.explicit_hs_codes
     )
+    if payload.authority == "MINISTRY_OF_MINES":
+        ncmm_outlays = re.findall(
+            r"(?:₹|rs\.?|inr)\s*[\d,]+(?:\.\d+)?\s*(?:crore|cr)",
+            payload.document_text,
+            flags=re.IGNORECASE,
+        )
+        for outlay in ncmm_outlays:
+            if outlay not in rates:
+                rates.append(outlay)
     rate_summary = (
         payload.explicit_obligation_or_rate.strip()
         if payload.explicit_obligation_or_rate

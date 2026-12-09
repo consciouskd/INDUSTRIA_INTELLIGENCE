@@ -923,7 +923,9 @@ export default function AgentObservatoryPage() {
                   </p>
                 </div>
                 <div className="flex flex-wrap items-center gap-1.5 text-xs">
-                  {(["all", "CPCB", "MNRE", "MHI", "CBIC", "BIS"] as const).map((auth) => (
+                  {(
+                    ["all", "CPCB", "MNRE", "MHI", "CBIC", "BIS", "MINISTRY_OF_MINES"] as const
+                  ).map((auth) => (
                     <button
                       key={auth}
                       type="button"
@@ -1245,6 +1247,27 @@ export default function AgentObservatoryPage() {
                     />
                   </label>
                 </div>
+              </div>
+
+              <div className="flex flex-wrap gap-2 text-[11px]">
+                <span className="rounded border border-[var(--border)] bg-[var(--surface-muted)] px-2.5 py-1 text-[var(--text-secondary)]">
+                  NCMM Policies:{" "}
+                  <strong className="text-[var(--text-primary)]">
+                    {state.ibmStatus.ncmm_policies_count}
+                  </strong>
+                </span>
+                <span className="rounded border border-[var(--border)] bg-[var(--surface-muted)] px-2.5 py-1 text-[var(--text-secondary)]">
+                  Auction Blocks (CL/ML):{" "}
+                  <strong className="text-[var(--text-primary)]">
+                    {state.ibmStatus.auction_blocks_count}
+                  </strong>
+                </span>
+                <span className="rounded border border-[var(--border)] bg-[var(--surface-muted)] px-2.5 py-1 text-[var(--text-secondary)]">
+                  KABIL Disclosures:{" "}
+                  <strong className="text-[var(--text-primary)]">
+                    {state.ibmStatus.kabil_disclosures_count}
+                  </strong>
+                </span>
               </div>
 
               <div className="grid gap-3 md:grid-cols-2">

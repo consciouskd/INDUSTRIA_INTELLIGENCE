@@ -14,6 +14,7 @@ from app.agents.critical_minerals import (
     build_critical_minerals_matrix,
     build_ibm_minerals_status,
     ingest_ibm_mineral_document,
+    ingest_ncmm_auction_block,
     sync_usgs_mineral_intelligence,
 )
 from app.agents.import_intelligence import (
@@ -38,6 +39,8 @@ from app.providers.base import get_model_provider
 from app.schemas.domain import (
     AdvancedRecyclingRunRequest,
     AgentRunRecordSchema,
+    AuctionBlockImportRequest,
+    AuctionBlockImportResponse,
     CommandCentreResponse,
     CompareSelectionRequest,
     CompareSelectionResponse,
@@ -1048,3 +1051,20 @@ def post_import_ibm_minerals(
 def get_ibm_minerals_status(db: DbSession) -> IbmMineralsStatusResponse:
     """Return IBM IMYB & NMI source status, reporting periods, and Indian findings."""
     return build_ibm_minerals_status(db=db)
+
+
+@router.post(
+    "/api/v1/ingestion/minerals/auction-block",
+    response_model=AuctionBlockImportResponse,
+    status_code=201,
+    tags=["ingestion", "minerals", "agent-6"],
+)
+def post_import_ncmm_auction_block(
+    payload: AuctionBlockImportRequest,
+    db: DbSession,
+) -> AuctionBlockImportResponse:
+    """Ingest critical mineral auction block status (CL vs ML, G2-G4) at needs_validation."""
+    try:
+        return ingest_ncmm_auction_block(db=db, payload=payload)
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc

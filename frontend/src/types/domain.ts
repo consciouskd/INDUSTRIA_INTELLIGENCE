@@ -930,8 +930,15 @@ export interface TradeAnalyticsResponse {
   methodology_notes: string[];
 }
 
-export type PolicyAuthority = "CPCB" | "MNRE" | "MHI" | "CBIC" | "BIS";
-export type PolicyInstrumentType = "epr" | "almm" | "pli" | "customs_tariff" | "qco";
+export type PolicyAuthority = "CPCB" | "MNRE" | "MHI" | "CBIC" | "BIS" | "MINISTRY_OF_MINES";
+export type PolicyInstrumentType =
+  | "epr"
+  | "almm"
+  | "pli"
+  | "customs_tariff"
+  | "qco"
+  | "ncmm"
+  | "mineral_auction";
 export type PolicyReviewStatus = "needs_validation" | "validated" | "rejected";
 
 export interface PolicyRegulationItem {
@@ -1041,6 +1048,9 @@ export interface IbmMineralsStatusResponse {
   needs_validation_count: number;
   validated_count: number;
   findings: IbmFindingSummaryItem[];
+  ncmm_policies_count: number;
+  auction_blocks_count: number;
+  kabil_disclosures_count: number;
   methodology_notes: string[];
 }
 

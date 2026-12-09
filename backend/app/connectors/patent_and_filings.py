@@ -347,11 +347,18 @@ def ingest_manual_patent_or_filing(
     content_hash = f"sha256:{digest}"
 
     is_ipo = payload.filing_authority == "ipo_india"
-    source_key = "src-reg-epo-ops" if is_ipo else "src-reg-bse-nse"
+    is_kabil = payload.filing_authority == "kabil_disclosure"
+    if is_ipo:
+        source_key = "src-reg-epo-ops"
+    elif is_kabil:
+        source_key = "src-reg-kabil"
+    else:
+        source_key = "src-reg-bse-nse"
     publisher_map = {
         "bse_nse": "BSE / NSE Public Corporate Disclosure",
         "ipo_india": "Indian Patent Office (Manual Disclosure)",
         "company_disclosure": f"{payload.entity_name} Public Filing",
+        "kabil_disclosure": "KABIL (Khanij Bidesh India Ltd.) Official Disclosure",
     }
     source_id = f"src-fil-{payload.filing_authority}-{digest[:10]}"
     finding_id = f"find-fil-{payload.filing_authority}-{digest[:10]}"
@@ -377,14 +384,25 @@ def ingest_manual_patent_or_filing(
         last_sync_status="completed",
     )
 
+    category = "corporate_capacity_filing"
+    if is_ipo:
+        category = "patent_intelligence"
+    elif is_kabil:
+        category = "kabil_overseas_mineral_disclosure"
+
+    agent_id = (
+        "critical_minerals"
+        if is_kabil
+        else ("global_tech_scout" if is_ipo else "market_and_company_intel")
+    )
     finding = EvidenceFindingSchema(
         finding_id=finding_id,
-        agent_id="market_and_company_intel" if not is_ipo else "global_tech_scout",
+        agent_id=agent_id,
         run_id=f"run-fil-{uuid4().hex[:8]}",
         title=payload.title,
         summary=payload.excerpt[:400],
-        category="patent_intelligence" if is_ipo else "corporate_capacity_filing",
-        geography="India",
+        category=category,
+        geography="Overseas / India Supply" if is_kabil else "India",
         entity_ids=list(payload.entity_ids),
         claim_type="research_result" if is_ipo else "company_claim",
         claim=payload.excerpt,

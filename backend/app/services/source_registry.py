@@ -135,6 +135,38 @@ _DEFAULT_REGISTRY_SPECS: tuple[dict[str, Any], ...] = (
         ),
     },
     {
+        "source_key": "src-reg-minmines-ncmm",
+        "display_name": "Ministry of Mines — NCMM & Critical Mineral Auctions",
+        "domain": "policy",
+        "authority": "Ministry of Mines, Govt. of India",
+        "base_url": "https://mines.gov.in/",
+        "access_mechanism": "document_parse",
+        "license_classification": "open_public",
+        "auth_env_var": None,
+        "cadence": "monthly",
+        "rate_limit_spec": "Public NCMM PDFs, NIT auction tranches & PIB releases; no REST API",
+        "access_restriction_note": (
+            "IMPORT_BASED: Distinguishes Composite Licence (CL, G3/G4 exploration) from Mining "
+            "Lease (ML); all parsed notices & auction blocks enter at needs_validation."
+        ),
+    },
+    {
+        "source_key": "src-reg-kabil",
+        "display_name": "KABIL (Khanij Bidesh India Ltd.) Overseas Mineral Disclosures",
+        "domain": "minerals",
+        "authority": "Khanij Bidesh India Ltd. (NALCO / HCL / MECL JV)",
+        "base_url": "https://kabilindia.in/",
+        "access_mechanism": "document_parse",
+        "license_classification": "open_public",
+        "auth_env_var": None,
+        "cadence": "monthly",
+        "rate_limit_spec": "Public press releases, MoUs & PIB dispatches; no machine API",
+        "access_restriction_note": (
+            "IMPORT_BASED: Overseas brine/mineral MoUs and exploration commitments are gated at "
+            "needs_validation and never treated as operating commercial production."
+        ),
+    },
+    {
         "source_key": "src-reg-cpcb-epr",
         "display_name": "CPCB Battery & E-Waste EPR Compliance Portals",
         "domain": "policy",

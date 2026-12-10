@@ -158,7 +158,7 @@ def test_usgs_ingestion_separates_est_capacity_and_type_series(tmp_path: Path) -
 
             runs_res = client.get("/api/v1/agents/runs")
             assert runs_res.status_code == 200
-            assert any(r["source_mode"] == "usgs_mcs_live" for r in runs_res.json())
+            assert any(r["source_mode"] == "usgs_mcs_live" for r in runs_res.json()["items"])
     finally:
         app.dependency_overrides.clear()
         engine.dispose()

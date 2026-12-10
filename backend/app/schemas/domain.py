@@ -138,6 +138,34 @@ class EvidenceFindingSchema(BaseModel):
     is_illustrative: bool = True
 
 
+class FindingsSummaryCounts(BaseModel):
+    """Aggregate workspace finding counts for Observatory & Canvas summaries."""
+
+    total_all: int = 0
+    validated: int = 0
+    needs_validation: int = 0
+    rejected: int = 0
+    superseded: int = 0
+    conflicts: int = 0
+    stale: int = 0
+    live: int = 0
+    illustrative: int = 0
+    agent_ids: list[str] = Field(default_factory=list)
+
+
+class FindingsPageResponse(BaseModel):
+    """Paginated evidence findings response with total counts and metadata."""
+
+    items: list[EvidenceFindingSchema] = Field(default_factory=list)
+    total: int
+    page: int
+    page_size: int
+    total_pages: int
+    has_next: bool
+    has_prev: bool
+    summary_counts: FindingsSummaryCounts
+
+
 class TradeObservationSchema(BaseModel):
     """HS-coded Indian import flow observation distinguishing China from total imports."""
 
@@ -697,6 +725,18 @@ class AgentRunRecordSchema(BaseModel):
     warnings: list[str] = Field(default_factory=list)
     audit_event_id: str
     is_illustrative: bool = True
+
+
+class AgentRunsPageResponse(BaseModel):
+    """Paginated runtime agent execution runs response."""
+
+    items: list[AgentRunRecordSchema] = Field(default_factory=list)
+    total: int
+    page: int
+    page_size: int
+    total_pages: int
+    has_next: bool
+    has_prev: bool
 
 
 class ManufacturingRunRequest(BaseModel):

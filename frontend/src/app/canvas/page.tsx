@@ -18,7 +18,7 @@ import { EmptyState, ErrorState, LoadingState } from "@/components/StateFeedback
 import {
   askResearchCanvas,
   createResearchNote,
-  fetchFindings,
+  fetchFindingsPage,
   fetchPinnedEvidence,
   fetchResearchHistory,
   fetchResearchNotes,
@@ -69,15 +69,23 @@ export default function ResearchCanvasPage() {
     setLoadingWorkspace(true);
     setWorkspaceError(null);
     try {
-      const [findingsData, notesData, pinsData, historyData] = await Promise.all([
-        fetchFindings(),
+      const [notesData, pinsData, historyData] = await Promise.all([
         fetchResearchNotes(),
         fetchPinnedEvidence(),
         fetchResearchHistory(),
       ]);
-      setAllFindings(findingsData);
+      const pinIdsList = pinsData.map((pin) => pin.finding_id);
+      let hydratedFindings: EvidenceFinding[] = [];
+      if (pinIdsList.length > 0) {
+        const pageRes = await fetchFindingsPage({
+          findingIds: pinIdsList,
+          pageSize: Math.min(100, pinIdsList.length),
+        });
+        hydratedFindings = pageRes.items;
+      }
+      setAllFindings(hydratedFindings);
       setNotes(notesData);
-      setPinnedIds(pinsData.map((pin) => pin.finding_id));
+      setPinnedIds(pinIdsList);
       setResponses(historyData);
     } catch (error) {
       setWorkspaceError(
@@ -124,6 +132,12 @@ export default function ResearchCanvasPage() {
         await unpinEvidenceFinding(findingId);
       } else {
         await pinEvidenceFinding(findingId);
+        if (!allFindings.some((f) => f.finding_id === findingId)) {
+          const fetched = await fetchFindingsPage({ findingIds: [findingId], pageSize: 1 });
+          if (fetched.items.length > 0) {
+            setAllFindings((prev) => [...prev, ...fetched.items]);
+          }
+        }
       }
     } catch (error) {
       setPinnedIds(pinnedIds);

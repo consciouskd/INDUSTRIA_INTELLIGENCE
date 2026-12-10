@@ -92,6 +92,40 @@ export interface EvidenceFinding {
   is_illustrative: boolean;
 }
 
+export interface FindingsSummaryCounts {
+  total_all: number;
+  validated: number;
+  needs_validation: number;
+  rejected: number;
+  superseded: number;
+  conflicts: number;
+  stale: number;
+  live: number;
+  illustrative: number;
+  agent_ids: string[];
+}
+
+export interface FindingsPageResponse {
+  items: EvidenceFinding[];
+  total: number;
+  page: number;
+  page_size: number;
+  total_pages: number;
+  has_next: boolean;
+  has_prev: boolean;
+  summary_counts: FindingsSummaryCounts;
+}
+
+export interface AgentRunsPageResponse {
+  items: AgentRunRecord[];
+  total: number;
+  page: number;
+  page_size: number;
+  total_pages: number;
+  has_next: boolean;
+  has_prev: boolean;
+}
+
 export interface TradeObservation {
   observation_id: string;
   hs_code: string;

@@ -133,9 +133,44 @@ export function fetchOpportunityDetail(opportunityId: string): Promise<Opportuni
   return apiGet<OpportunityDetail>(`/api/v1/opportunities/${encodeURIComponent(opportunityId)}`);
 }
 
-export function fetchFindings(category?: string): Promise<EvidenceFinding[]> {
-  const query = category ? `?category=${encodeURIComponent(category)}` : "";
-  return apiGet<EvidenceFinding[]>(`/api/v1/findings${query}`);
+export interface FetchFindingsParams {
+  page?: number;
+  pageSize?: number;
+  category?: string;
+  agentId?: string;
+  status?: string;
+  conflictsOnly?: boolean;
+  staleOnly?: boolean;
+  search?: string;
+  findingIds?: string[];
+  sortBy?: "finding_id" | "retrieved_at" | "confidence_score" | "status";
+  sortDir?: "asc" | "desc";
+}
+
+export function fetchFindingsPage(
+  params: FetchFindingsParams = {}
+): Promise<import("@/types/domain").FindingsPageResponse> {
+  const qs = new URLSearchParams();
+  if (params.page) qs.set("page", String(params.page));
+  if (params.pageSize) qs.set("page_size", String(params.pageSize));
+  if (params.category && params.category !== "all") qs.set("category", params.category);
+  if (params.agentId && params.agentId !== "all") qs.set("agent_id", params.agentId);
+  if (params.status && params.status !== "all") qs.set("status", params.status);
+  if (params.conflictsOnly) qs.set("conflicts_only", "true");
+  if (params.staleOnly) qs.set("stale_only", "true");
+  if (params.search && params.search.trim()) qs.set("search", params.search.trim());
+  if (params.findingIds && params.findingIds.length > 0) {
+    qs.set("finding_ids", params.findingIds.join(","));
+  }
+  if (params.sortBy) qs.set("sort_by", params.sortBy);
+  if (params.sortDir) qs.set("sort_dir", params.sortDir);
+  const suffix = qs.toString() ? `?${qs.toString()}` : "";
+  return apiGet<import("@/types/domain").FindingsPageResponse>(`/api/v1/findings${suffix}`);
+}
+
+export async function fetchFindings(category?: string): Promise<EvidenceFinding[]> {
+  const res = await fetchFindingsPage({ category, page: 1, pageSize: 50 });
+  return res.items;
 }
 
 export function fetchSources(): Promise<SourceRecord[]> {
@@ -234,9 +269,24 @@ export function runImportIntelligenceAgent(payload?: {
   );
 }
 
-export function fetchAgentRuns(agentId?: string): Promise<AgentRunRecord[]> {
-  const qs = agentId ? `?agent_id=${encodeURIComponent(agentId)}` : "";
-  return apiGet<AgentRunRecord[]>(`/api/v1/agents/runs${qs}`);
+export function fetchAgentRunsPage(params?: {
+  page?: number;
+  pageSize?: number;
+  agentId?: string;
+  status?: string;
+}): Promise<import("@/types/domain").AgentRunsPageResponse> {
+  const qs = new URLSearchParams();
+  if (params?.page) qs.set("page", String(params.page));
+  if (params?.pageSize) qs.set("page_size", String(params.pageSize));
+  if (params?.agentId && params.agentId !== "all") qs.set("agent_id", params.agentId);
+  if (params?.status && params.status !== "all") qs.set("status", params.status);
+  const suffix = qs.toString() ? `?${qs.toString()}` : "";
+  return apiGet<import("@/types/domain").AgentRunsPageResponse>(`/api/v1/agents/runs${suffix}`);
+}
+
+export async function fetchAgentRuns(agentId?: string): Promise<AgentRunRecord[]> {
+  const res = await fetchAgentRunsPage({ agentId, page: 1, pageSize: 20 });
+  return res.items;
 }
 
 export function runAdvancedRecyclingAgent(payload?: {

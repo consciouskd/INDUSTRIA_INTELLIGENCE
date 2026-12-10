@@ -220,14 +220,23 @@ export default function CommandCentrePage() {
                       Import Exposure Anchor (HS 8507.60)
                       <InfoTooltip
                         label="HS-Coded Import Exposure"
-                        explanation="Distinguishes China-origin imports from total Indian imports under explicit HS revisions. Phase 1 values are illustrative placeholders awaiting Phase 2 UN Comtrade / DGCI&S ingestion."
+                        explanation="Distinguishes China-origin imports from total Indian direct imports using the canonical Agent 1 latest annual series when available."
                       />
                     </h2>
                     <p className="text-xs text-[var(--text-secondary)]">
-                      China dependency concentration vs. total India imports (illustrative fixture)
+                      {state.data.top_import_signals.some((o) => !o.is_illustrative)
+                        ? "Live UN Comtrade official direct imports & China exposure"
+                        : "China dependency concentration vs. total India imports (illustrative fixture)"}
                     </p>
                   </div>
-                  <Globe2 className="h-4 w-4 text-[var(--semantic-import-exposure)]" aria-hidden="true" />
+                  <div className="flex items-center gap-2">
+                    {state.data.top_import_signals.some((o) => !o.is_illustrative) && (
+                      <span className="rounded-full border border-emerald-300 bg-emerald-50 px-2 py-0.5 text-[10px] font-semibold text-emerald-900">
+                        Live UN Comtrade
+                      </span>
+                    )}
+                    <Globe2 className="h-4 w-4 text-[var(--semantic-import-exposure)]" aria-hidden="true" />
+                  </div>
                 </div>
 
                 <div className="mt-4 space-y-3">
@@ -245,7 +254,7 @@ export default function CommandCentrePage() {
                             Origin: {obs.origin_country}
                           </h3>
                         </div>
-                        {obs.is_china && obs.china_share_pct !== null && (
+                        {obs.china_share_pct !== null && (obs.is_china || !obs.is_illustrative) && (
                           <span className="inline-flex items-center gap-1 rounded-full border border-amber-300 bg-amber-50 px-2.5 py-0.5 text-xs font-semibold text-amber-900">
                             China Share: {obs.china_share_pct.toFixed(1)}%
                           </span>
@@ -257,7 +266,10 @@ export default function CommandCentrePage() {
                           <dt className="text-[var(--text-muted)]">Value (USD)</dt>
                           <dd className="font-semibold text-[var(--text-primary)]">
                             {obs.import_value_usd !== null
-                              ? `$${(obs.import_value_usd / 1e9).toFixed(2)}B`
+                              ? `$${(obs.import_value_usd / 1_000_000).toLocaleString("en-US", {
+                                  minimumFractionDigits: 1,
+                                  maximumFractionDigits: 1,
+                                })}M`
                               : "unknown"}
                           </dd>
                         </div>

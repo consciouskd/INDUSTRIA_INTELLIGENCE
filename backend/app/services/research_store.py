@@ -252,8 +252,17 @@ def list_opportunities_from_db(
         results.append(_to_summary(opp, score_map.get(opp.opportunity_id)))
 
     anchor_order = {opp.opportunity_id: idx for idx, opp in enumerate(ANCHOR_OPPORTUNITIES)}
+    mfg_order = {
+        "opp-mfg-li-refining-polishing": 100,
+        "opp-mfg-lfp-pcam-precursor": 101,
+        "opp-mfg-lfp-cam-powder": 102,
+        "opp-mfg-lfp-cell-acc": 103,
+    }
     results.sort(
-        key=lambda item: (anchor_order.get(item.opportunity_id, 10_000), item.opportunity_id)
+        key=lambda item: (
+            anchor_order.get(item.opportunity_id, mfg_order.get(item.opportunity_id, 10_000)),
+            item.opportunity_id,
+        )
     )
     return results
 
@@ -337,6 +346,58 @@ def get_opportunity_detail_from_db(
         )
         for obs, src in trade_rows
     ]
+
+    if "85076000" in (opp.primary_hs_codes_json or []):
+        from app.services.trade_analytics import compute_canonical_hs_import_summary
+        from app.services.trade_store import load_trade_observations_from_db
+
+        live_summary = compute_canonical_hs_import_summary(
+            [t for t in load_trade_observations_from_db(db) if not t.is_illustrative],
+            "85076000",
+            prefer_live=True,
+        )
+        if live_summary is not None and live_summary.total_import_usd > 0:
+            rep = live_summary.imports_latest[0]
+            trades.insert(
+                0,
+                TradeObservationSchema(
+                    observation_id=f"live-detail-8507-{live_summary.latest_period}",
+                    hs_code="85076000",
+                    hs_revision="HS2022",
+                    commodity_name=live_summary.commodity_name,
+                    period=live_summary.latest_period,
+                    frequency="annual",
+                    flow_direction="import",
+                    origin_country="China (of All Direct Partners)",
+                    is_china=True,
+                    import_value_usd=live_summary.china_import_usd,
+                    import_value_inr_crore=None,
+                    quantity=round(live_summary.normalized_import_tonnes or 0.0, 2)
+                    if live_summary.normalized_import_tonnes is not None
+                    else None,
+                    quantity_unit="tonnes"
+                    if live_summary.normalized_import_tonnes is not None
+                    else None,
+                    normalized_qty_tonnes=live_summary.normalized_import_tonnes,
+                    china_share_pct=live_summary.china_share_pct,
+                    policy_levers=rep.policy_levers,
+                    source_id=live_summary.source_id,
+                    publication_date=rep.publication_date,
+                    retrieved_at=rep.retrieved_at,
+                    is_illustrative=False,
+                ),
+            )
+            for dim in score.dimensions:
+                if (
+                    dim.dimension == "import_substitution_potential"
+                    and "76%" in dim.rationale
+                    and live_summary.china_share_pct is not None
+                ):
+                    dim.rationale = (
+                        f"[DEMO FY26-H1 baseline: 76.0% China]; reconciled LIVE UN Comtrade "
+                        f"{live_summary.latest_period} is {live_summary.china_share_pct}% China "
+                        f"(${live_summary.total_import_usd / 1_000_000:,.2f}M total)."
+                    )
 
     route_rows = (
         db.query(ProcessRouteORM, SourceRecordORM)

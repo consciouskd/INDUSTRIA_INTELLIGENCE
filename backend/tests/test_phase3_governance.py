@@ -42,7 +42,9 @@ def _get_postgres_factory_or_skip():
 
 def test_finding_review_preserves_historical_claim_and_writes_audit_trail() -> None:
     before = next(
-        f for f in client.get("/api/v1/findings").json() if f["finding_id"] == "find-demo-003"
+        f
+        for f in client.get("/api/v1/findings?page_size=100").json()["items"]
+        if f["finding_id"] == "find-demo-003"
     )
     res = client.post(
         "/api/v1/findings/find-demo-003/review",
@@ -104,7 +106,7 @@ def test_non_destructive_deduplication_surfaces_conflicts_and_shared_hs_corridor
     # Ensure Agent 2 & Agent 3 findings and opportunities are also present
     assert client.post("/api/v1/agents/manufacturing-opportunity/run", json={}).status_code == 201
 
-    findings_before = len(client.get("/api/v1/findings").json())
+    findings_before = client.get("/api/v1/findings").json()["total"]
     opps_before = len(client.get("/api/v1/opportunities").json())
 
     dup = client.get("/api/v1/intelligence/duplicates")
@@ -127,7 +129,7 @@ def test_non_destructive_deduplication_surfaces_conflicts_and_shared_hs_corridor
         any("shared_hs_codes" in reason for reason in c["match_reasons"])
         for c in report["opportunity_clusters"]
     )
-    assert len(client.get("/api/v1/findings").json()) == findings_before
+    assert client.get("/api/v1/findings").json()["total"] == findings_before
     assert len(client.get("/api/v1/opportunities").json()) == opps_before
 
 

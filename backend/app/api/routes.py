@@ -1,7 +1,8 @@
 """Versioned API routes for system status, opportunities, findings, and Research Canvas."""
 
+import math
 from datetime import UTC, datetime
-from typing import Annotated
+from typing import Annotated, Literal
 
 from fastapi import APIRouter, Depends, Header, HTTPException, Query
 from sqlalchemy.orm import Session
@@ -40,6 +41,7 @@ from app.providers.base import get_model_provider
 from app.schemas.domain import (
     AdvancedRecyclingRunRequest,
     AgentRunRecordSchema,
+    AgentRunsPageResponse,
     AuctionBlockImportRequest,
     AuctionBlockImportResponse,
     CommandCentreResponse,
@@ -56,6 +58,8 @@ from app.schemas.domain import (
     FilingImportResponse,
     FindingReviewRequest,
     FindingReviewResponse,
+    FindingsPageResponse,
+    FindingsSummaryCounts,
     GsiNgdrMertImportRequest,
     GsiNgdrMertImportResponse,
     HsConcordanceItemSchema,
@@ -98,6 +102,7 @@ from app.schemas.domain import (
     TradeAnalyticsResponse,
     TradeCsvImportRequest,
     TradeCsvImportResponse,
+    TradeObservationSchema,
     UsgsSyncRequest,
     UsgsSyncResponse,
 )
@@ -147,7 +152,10 @@ from app.services.source_registry import (
     list_external_sync_runs,
     list_hs_catalog_from_db,
 )
-from app.services.trade_analytics import compute_corridor_analytics
+from app.services.trade_analytics import (
+    compute_canonical_hs_import_summary,
+    compute_corridor_analytics,
+)
 from app.services.trade_csv_import import import_official_trade_csv
 from app.services.trade_store import (
     load_agent_runs_from_db,
@@ -222,27 +230,109 @@ def get_opportunity_detail(
     return detail
 
 
-@router.get(
-    "/api/v1/findings",
-    response_model=list[EvidenceFindingSchema],
-    tags=["findings"],
-)
-def list_findings(
-    db: DbSession,
-    category: str | None = Query(default=None, description="Optional category filter"),
-) -> list[EvidenceFindingSchema]:
-    """List structured evidence findings with provenance, freshness, and conflicts."""
+def _collect_all_findings(db: Session) -> list[EvidenceFindingSchema]:
+    """Assemble and deterministically sort all canonical + emitted evidence findings."""
     ensure_anchor_workspace_seeded(db)
     by_id: dict[str, EvidenceFindingSchema] = {f.finding_id: f for f in ANCHOR_FINDINGS}
     for f in load_findings_from_db(db):
         by_id[f.finding_id] = f
     for f in get_emitted_trade_findings(db=db):
         by_id[f.finding_id] = f
-    combined = list(by_id.values())
-    if not category:
-        return combined
-    needle = category.strip().casefold()
-    return [item for item in combined if item.category.casefold() == needle]
+    return sorted(by_id.values(), key=lambda f: f.finding_id)
+
+
+@router.get(
+    "/api/v1/findings",
+    response_model=FindingsPageResponse,
+    tags=["findings"],
+)
+def list_findings(
+    db: DbSession,
+    page: int = Query(default=1, ge=1, description="1-indexed page number"),
+    page_size: int = Query(default=25, ge=1, le=100, description="Items per page (max 100)"),
+    category: str | None = Query(default=None, description="Optional category filter"),
+    agent_id: str | None = Query(default=None, description="Optional agent filter"),
+    status: str | None = Query(default=None, description="Optional validation status filter"),
+    conflicts_only: bool = Query(default=False, description="Only return findings with conflicts"),
+    stale_only: bool = Query(default=False, description="Only return stale findings"),
+    search: str | None = Query(default=None, description="Optional substring search"),
+    finding_ids: str | None = Query(
+        default=None, description="Optional comma-separated finding IDs to hydrate"
+    ),
+    sort_by: Literal["finding_id", "retrieved_at", "confidence_score", "status"] = Query(
+        default="finding_id"
+    ),
+    sort_dir: Literal["asc", "desc"] = Query(default="asc"),
+) -> FindingsPageResponse:
+    """List paginated evidence findings with server-side filtering, sorting, and totals."""
+    combined = _collect_all_findings(db)
+
+    summary_counts = FindingsSummaryCounts(
+        total_all=len(combined),
+        validated=sum(1 for f in combined if f.status == "validated"),
+        needs_validation=sum(1 for f in combined if f.status == "needs_validation"),
+        rejected=sum(1 for f in combined if f.status == "rejected"),
+        superseded=sum(1 for f in combined if f.status == "superseded"),
+        conflicts=sum(1 for f in combined if bool(f.conflicts)),
+        stale=sum(1 for f in combined if f.freshness == "stale_data"),
+        live=sum(1 for f in combined if not f.is_illustrative),
+        illustrative=sum(1 for f in combined if f.is_illustrative),
+        agent_ids=sorted({f.agent_id for f in combined}),
+    )
+
+    filtered = combined
+    if category and category.strip().casefold() != "all":
+        needle = category.strip().casefold()
+        filtered = [f for f in filtered if f.category.casefold() == needle]
+    if agent_id and agent_id.strip().casefold() != "all":
+        needle = agent_id.strip().casefold()
+        filtered = [f for f in filtered if f.agent_id.casefold() == needle]
+    if status and status.strip().casefold() != "all":
+        needle = status.strip().casefold()
+        filtered = [f for f in filtered if f.status.casefold() == needle]
+    if conflicts_only:
+        filtered = [f for f in filtered if bool(f.conflicts)]
+    if stale_only:
+        filtered = [f for f in filtered if f.freshness == "stale_data"]
+    if finding_ids:
+        id_set = {tok.strip() for tok in finding_ids.split(",") if tok.strip()}
+        filtered = [f for f in filtered if f.finding_id in id_set]
+    if search and search.strip():
+        q = search.strip().casefold()
+        filtered = [
+            f
+            for f in filtered
+            if q in f.title.casefold()
+            or q in f.claim.casefold()
+            or q in f.finding_id.casefold()
+            or q in f.geography.casefold()
+        ]
+
+    reverse = sort_dir == "desc"
+    if sort_by == "retrieved_at":
+        filtered.sort(key=lambda f: (f.retrieved_at, f.finding_id), reverse=reverse)
+    elif sort_by == "confidence_score":
+        filtered.sort(key=lambda f: (f.confidence_score, f.finding_id), reverse=reverse)
+    elif sort_by == "status":
+        filtered.sort(key=lambda f: (f.status, f.finding_id), reverse=reverse)
+    else:
+        filtered.sort(key=lambda f: f.finding_id, reverse=reverse)
+
+    total = len(filtered)
+    total_pages = max(1, math.ceil(total / page_size)) if total > 0 else 1
+    offset = (page - 1) * page_size
+    page_items = filtered[offset : offset + page_size]
+
+    return FindingsPageResponse(
+        items=page_items,
+        total=total,
+        page=page,
+        page_size=page_size,
+        total_pages=total_pages,
+        has_next=page < total_pages,
+        has_prev=page > 1,
+        summary_counts=summary_counts,
+    )
 
 
 def _hydrated_sources(
@@ -284,13 +374,83 @@ def get_command_centre(db: DbSession, owner_id: WorkspaceOwner) -> CommandCentre
     sources = _hydrated_sources(now=now, db=db)
     stale_sources = [src for src in sources if src.freshness == "stale_data"]
     summaries = list_opportunities_from_db(db=db, owner_id=owner_id)
-    all_findings = list_findings(category=None, db=db)
+    all_findings = _collect_all_findings(db)
     conflicting_findings = [f for f in all_findings if f.conflicts]
     needs_review_findings = [f for f in all_findings if f.status == "needs_validation"]
-    db_trades = [
-        t for t in load_trade_observations_from_db(db) if t.observation_id.startswith("trade-demo-")
-    ]
-    top_import_signals = db_trades or ANCHOR_TRADE_OBSERVATIONS
+    all_db_trades = load_trade_observations_from_db(db)
+    live_8507 = compute_canonical_hs_import_summary(
+        [t for t in all_db_trades if not t.is_illustrative],
+        "85076000",
+        prefer_live=True,
+    )
+    if live_8507 is not None and live_8507.total_import_usd > 0:
+        china_rows = [o for o in live_8507.imports_latest if o.is_china]
+        rep = china_rows[0] if china_rows else live_8507.imports_latest[0]
+        china_tonnes = sum(o.normalized_qty_tonnes or 0.0 for o in china_rows)
+        has_china_t = any(o.normalized_qty_tonnes is not None for o in china_rows)
+        china_inr = (
+            round(sum(o.import_value_inr_crore or 0.0 for o in china_rows), 2)
+            if any(o.import_value_inr_crore is not None for o in china_rows)
+            else None
+        )
+        total_inr = (
+            round(sum(o.import_value_inr_crore or 0.0 for o in live_8507.imports_latest), 2)
+            if any(o.import_value_inr_crore is not None for o in live_8507.imports_latest)
+            else None
+        )
+        top_import_signals = [
+            TradeObservationSchema(
+                observation_id=f"live-cc-8507-china-{live_8507.latest_period}",
+                hs_code="85076000",
+                hs_revision="HS2022",
+                commodity_name=live_8507.commodity_name,
+                period=live_8507.latest_period,
+                frequency="annual",
+                flow_direction="import",
+                origin_country="China",
+                is_china=True,
+                import_value_usd=live_8507.china_import_usd,
+                import_value_inr_crore=china_inr,
+                quantity=round(china_tonnes, 2) if has_china_t else None,
+                quantity_unit="tonnes" if has_china_t else None,
+                normalized_qty_tonnes=round(china_tonnes, 4) if has_china_t else None,
+                china_share_pct=live_8507.china_share_pct,
+                policy_levers=rep.policy_levers or ["PLI ACC Cell", "BIS QCO", "CPCB BWMR"],
+                source_id=live_8507.source_id,
+                publication_date=rep.publication_date,
+                retrieved_at=rep.retrieved_at,
+                is_illustrative=False,
+            ),
+            TradeObservationSchema(
+                observation_id=f"live-cc-8507-world-{live_8507.latest_period}",
+                hs_code="85076000",
+                hs_revision="HS2022",
+                commodity_name=live_8507.commodity_name,
+                period=live_8507.latest_period,
+                frequency="annual",
+                flow_direction="import",
+                origin_country="All Partners (Direct Imports)",
+                is_china=False,
+                import_value_usd=live_8507.total_import_usd,
+                import_value_inr_crore=total_inr,
+                quantity=(
+                    round(live_8507.normalized_import_tonnes, 2)
+                    if live_8507.normalized_import_tonnes is not None
+                    else None
+                ),
+                quantity_unit="tonnes" if live_8507.normalized_import_tonnes is not None else None,
+                normalized_qty_tonnes=live_8507.normalized_import_tonnes,
+                china_share_pct=live_8507.china_share_pct,
+                policy_levers=rep.policy_levers or ["PLI ACC Cell", "BIS QCO", "CPCB BWMR"],
+                source_id=live_8507.source_id,
+                publication_date=rep.publication_date,
+                retrieved_at=rep.retrieved_at,
+                is_illustrative=False,
+            ),
+        ]
+    else:
+        db_trades = [t for t in all_db_trades if t.observation_id.startswith("trade-demo-")]
+        top_import_signals = db_trades or ANCHOR_TRADE_OBSERVATIONS
 
     review_queue: list[ReviewQueueItemSchema] = []
     for opp in summaries:
@@ -736,15 +896,38 @@ def post_opportunity_score_scenario(
 
 @router.get(
     "/api/v1/agents/runs",
-    response_model=list[AgentRunRecordSchema],
+    response_model=AgentRunsPageResponse,
     tags=["agents"],
 )
 def list_agent_runs(
     db: DbSession,
+    page: int = Query(default=1, ge=1, description="1-indexed page number"),
+    page_size: int = Query(default=20, ge=1, le=100, description="Items per page (max 100)"),
     agent_id: str | None = Query(default=None, description="Optional runtime agent filter"),
-) -> list[AgentRunRecordSchema]:
-    """List persisted runtime agent executions for Agent Observatory."""
-    return load_agent_runs_from_db(db=db, agent_id=agent_id)
+    status: str | None = Query(default=None, description="Optional status filter"),
+    sort_dir: Literal["asc", "desc"] = Query(default="desc"),
+) -> AgentRunsPageResponse:
+    """List paginated runtime agent executions for Agent Observatory."""
+    normalized_agent = None if (not agent_id or agent_id == "all") else agent_id
+    runs = load_agent_runs_from_db(db=db, agent_id=normalized_agent)
+    if status and status.strip().casefold() != "all":
+        st = status.strip().casefold()
+        runs = [r for r in runs if r.status.casefold() == st]
+    runs.sort(key=lambda r: (r.started_at, r.run_id), reverse=(sort_dir == "desc"))
+
+    total = len(runs)
+    total_pages = max(1, math.ceil(total / page_size)) if total > 0 else 1
+    offset = (page - 1) * page_size
+    page_items = runs[offset : offset + page_size]
+    return AgentRunsPageResponse(
+        items=page_items,
+        total=total,
+        page=page,
+        page_size=page_size,
+        total_pages=total_pages,
+        has_next=page < total_pages,
+        has_prev=page > 1,
+    )
 
 
 @router.get(

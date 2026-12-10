@@ -74,9 +74,9 @@ def test_import_intelligence_agent_run_is_idempotent_and_persisted() -> None:
     assert len(client.get("/api/v1/trade/flows?period=all").json()["observations"]) == 14
 
     runs = client.get("/api/v1/agents/runs").json()
-    assert len(runs) == 2
+    assert runs["total"] == 2
 
-    findings = client.get("/api/v1/findings?category=import_dependency").json()
+    findings = client.get("/api/v1/findings?category=import_dependency").json()["items"]
     assert any(f["finding_id"].startswith("find-imp-") for f in findings)
 
 

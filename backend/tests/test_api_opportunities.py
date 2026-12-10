@@ -47,7 +47,9 @@ def test_opportunity_not_found_returns_404() -> None:
 def test_findings_endpoint_returns_conflicting_lfp_claims() -> None:
     response = client.get("/api/v1/findings?category=direct_lfp_recovery")
     assert response.status_code == 200
-    findings = response.json()
+    payload = response.json()
+    findings = payload["items"]
+    assert payload["total"] == 2
     assert len(findings) == 2
     assert len(findings[0]["conflicts"]) == 1
     assert len(findings[1]["conflicts"]) == 1

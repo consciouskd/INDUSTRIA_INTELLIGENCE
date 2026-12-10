@@ -56,13 +56,15 @@ from app.schemas.domain import (
     IbmMineralsStatusResponse,
     IbmSourceStatusItem,
     IndiaVsUsgsDossierItem,
+    MaterialMarketLinkSchema,
     MineralSupplyMatrixItemSchema,
     MineralSupplyMatrixResponse,
     SourceRecordSchema,
     UsgsSyncRequest,
     UsgsSyncResponse,
 )
-from app.services.agent_store import _upsert_canonical_entity
+from app.services.agent_store import _upsert_canonical_entity, _upsert_material_link
+from app.services.hs_catalog import lookup_catalog_spec
 from app.services.source_registry import (
     ensure_registry_and_catalog_seeded,
     record_external_sync_run,
@@ -412,6 +414,56 @@ def sync_usgs_mineral_intelligence(
     upserted_findings = list(upserted_map.values())
     for f in upserted_findings:
         _upsert_finding(db, f)
+    db.flush()
+
+    # Connect Agent 6 canonical USGS mineral nodes to Agent 1 canonical HS nodes
+    findings_by_entity: dict[str, list[str]] = defaultdict(list)
+    for f in upserted_findings:
+        for eid in f.entity_ids:
+            findings_by_entity[eid].append(f.finding_id)
+    for from_eid in sorted(seen_entities):
+        slug = from_eid.removeprefix("ent-mat-usgs-")
+        hs_list = MINERAL_TO_HS_CODES.get(slug, [])
+        mat_fids = findings_by_entity.get(from_eid, [])[:5]
+        if not hs_list or not mat_fids:
+            continue
+        for hs_idx, hs_code in enumerate(hs_list, start=1):
+            to_eid = f"ent-hs-{hs_code}"
+            spec = lookup_catalog_spec(hs_code)
+            _upsert_canonical_entity(
+                db,
+                CanonicalEntitySchema(
+                    entity_id=to_eid,
+                    entity_type="hs_code",
+                    canonical_name=spec.commodity_label if spec else f"HS {hs_code}",
+                    canonical_code=hs_code,
+                    hs_revision="HS2022",
+                    aliases=[f"HS {hs_code}", hs_code],
+                ),
+            )
+            _upsert_material_link(
+                db,
+                MaterialMarketLinkSchema(
+                    link_id=f"link-min-{slug}-{hs_code}",
+                    corridor_id="corridor-critical-minerals",
+                    from_entity_id=from_eid,
+                    to_entity_id=to_eid,
+                    relationship_type="imported_as",
+                    stage_order=hs_idx,
+                    stage_label=f"{slug} linked to Indian HS {hs_code}",
+                    agent_id=AGENT_ID,
+                    run_id=run_id,
+                    source_id=source_id,
+                    finding_ids=mat_fids,
+                    claim_type="official_statistic",
+                    confidence_score=0.82,
+                    assumptions=[
+                        "HS 8-digit correspondence mapped from curated critical mineral catalog."
+                    ],
+                    last_verified_at=fetch_res.retrieved_at,
+                    is_illustrative=False,
+                ),
+            )
     db.flush()
 
     sync_rec = record_external_sync_run(

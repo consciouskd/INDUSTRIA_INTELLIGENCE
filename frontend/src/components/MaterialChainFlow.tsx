@@ -124,7 +124,8 @@ export function MaterialChainFlow({
           ? `Priority ${node.key_metrics.priority_rank}`
           : null;
 
-      const metricLine = chinaShare || purity || priorityRank || `${node.finding_ids.length} findings`;
+      const findingLabel = `${node.finding_ids.length} finding${node.finding_ids.length === 1 ? "" : "s"}`;
+      const metricLine = chinaShare || purity || priorityRank || findingLabel;
 
       return {
         id: node.entity_id,

@@ -139,6 +139,125 @@ def compute_rca_index(
     return round(india_share / world_share, 3), "Balassa RCA computed against global benchmark."
 
 
+@dataclass(frozen=True)
+class CanonicalHsImportSummary:
+    """Canonical single-HS import exposure summary used across Agents 1, 3, and Command Centre."""
+
+    hs_code: str
+    commodity_name: str
+    latest_period: str
+    latest_scope: list[TradeObservationSchema]
+    imports_latest: list[TradeObservationSchema]
+    exports_latest: list[TradeObservationSchema]
+    total_import_usd: float
+    china_import_usd: float
+    rest_of_world_import_usd: float
+    china_share_pct: float | None
+    normalized_import_tonnes: float | None
+    unit_value_usd_per_t: float | None
+    mirror_reported_usd: float | None
+    partner_import_map: dict[str, float]
+    total_export_usd: float | None
+    trade_balance_usd: float | None
+    source_id: str
+    is_illustrative: bool
+
+
+def compute_canonical_hs_import_summary(
+    observations: list[TradeObservationSchema],
+    hs_code: str,
+    *,
+    prefer_live: bool = True,
+) -> CanonicalHsImportSummary | None:
+    """Compute canonical latest-period import metrics for an HS code without mixing exports."""
+    obs_list = [
+        o
+        for o in observations
+        if o.hs_code == hs_code and not o.origin_country.casefold().startswith("world")
+    ]
+    if not obs_list:
+        return None
+
+    all_periods = {o.period for o in obs_list}
+    live_periods = {o.period for o in obs_list if not o.is_illustrative}
+    candidate_periods = live_periods if (prefer_live and live_periods) else all_periods
+    annual_candidates = [
+        p for p in candidate_periods if parse_period_chronology(p).span_kind == "annual"
+    ]
+    pool = annual_candidates if annual_candidates else list(candidate_periods)
+    latest_period = max(pool, key=lambda p: parse_period_chronology(p).sort_key)
+
+    latest_scope = [o for o in obs_list if o.period == latest_period]
+    imports_latest = [o for o in latest_scope if o.flow_direction == "import"]
+    exports_latest = [o for o in latest_scope if o.flow_direction == "export"]
+
+    if prefer_live and any(not o.is_illustrative for o in imports_latest):
+        imports_latest = [o for o in imports_latest if not o.is_illustrative]
+    if prefer_live and any(not o.is_illustrative for o in exports_latest):
+        exports_latest = [o for o in exports_latest if not o.is_illustrative]
+
+    partner_imp_map: dict[str, float] = defaultdict(float)
+    china_imp = 0.0
+    row_imp = 0.0
+    norm_tonnes_sum = 0.0
+    has_tonnes = False
+    mirror_sum = 0.0
+    has_mirror = False
+
+    for o in imports_latest:
+        val = o.import_value_usd or 0.0
+        partner_imp_map[o.origin_country] += val
+        if o.is_china:
+            china_imp += val
+        else:
+            row_imp += val
+        if o.normalized_qty_tonnes is not None:
+            norm_tonnes_sum += o.normalized_qty_tonnes
+            has_tonnes = True
+        if o.mirror_reported_usd is not None:
+            mirror_sum += o.mirror_reported_usd
+            has_mirror = True
+
+    total_imp = china_imp + row_imp
+    china_share = round((china_imp / total_imp) * 100.0, 1) if total_imp > 0.0 else None
+    unit_val = (
+        round(total_imp / norm_tonnes_sum, 2)
+        if has_tonnes and norm_tonnes_sum > 0.0 and total_imp > 0.0
+        else None
+    )
+
+    total_exp: float | None = None
+    trade_balance: float | None = None
+    if exports_latest:
+        total_exp = round(sum(o.import_value_usd or 0.0 for o in exports_latest), 2)
+        trade_balance = round(total_exp - total_imp, 2)
+
+    spec = lookup_catalog_spec(hs_code)
+    commodity_name = spec.commodity_label if spec else obs_list[0].commodity_name
+    rep = imports_latest[0] if imports_latest else latest_scope[0]
+
+    return CanonicalHsImportSummary(
+        hs_code=hs_code,
+        commodity_name=commodity_name,
+        latest_period=latest_period,
+        latest_scope=latest_scope,
+        imports_latest=imports_latest,
+        exports_latest=exports_latest,
+        total_import_usd=round(total_imp, 2),
+        china_import_usd=round(china_imp, 2),
+        rest_of_world_import_usd=round(row_imp, 2),
+        china_share_pct=china_share,
+        normalized_import_tonnes=round(norm_tonnes_sum, 4) if has_tonnes else None,
+        unit_value_usd_per_t=unit_val,
+        mirror_reported_usd=round(mirror_sum, 2) if has_mirror else None,
+        partner_import_map=dict(partner_imp_map),
+        total_export_usd=total_exp,
+        trade_balance_usd=trade_balance,
+        source_id=rep.source_id,
+        is_illustrative=all(o.is_illustrative for o in (imports_latest or latest_scope)),
+    )
+
+
 def compute_mirror_discrepancy_pct(
     reporter_import_usd: float | None,
     partner_reported_export_usd: float | None,
@@ -203,59 +322,23 @@ def compute_corridor_analytics(
                 else:
                     annual_imports_live[o.period].append(o)
 
-        # Prefer live periods over illustrative; prefer annual over partial/half-year snapshots
-        candidate_periods = live_periods if live_periods else all_periods
-        annual_candidates = [
-            p for p in candidate_periods if parse_period_chronology(p).span_kind == "annual"
-        ]
-        pool = annual_candidates if annual_candidates else list(candidate_periods)
-        latest_period = max(pool, key=lambda p: parse_period_chronology(p).sort_key)
-
-        latest_scope = [o for o in obs_list if o.period == latest_period]
-        imports_latest = [o for o in latest_scope if o.flow_direction == "import"]
-        exports_latest = [o for o in latest_scope if o.flow_direction == "export"]
-
-        # Prefer live non-illustrative rows when both exist for the same latest period
-        if any(not o.is_illustrative for o in imports_latest):
-            imports_latest = [o for o in imports_latest if not o.is_illustrative]
-        if any(not o.is_illustrative for o in exports_latest):
-            exports_latest = [o for o in exports_latest if not o.is_illustrative]
-
-        partner_imp_map: dict[str, float] = defaultdict(float)
-        china_imp = 0.0
-        row_imp = 0.0
-        norm_tonnes_sum = 0.0
-        has_tonnes = False
-        mirror_sum = 0.0
-        has_mirror = False
-
-        for o in imports_latest:
-            val = o.import_value_usd or 0.0
-            partner_imp_map[o.origin_country] += val
-            if o.is_china:
-                china_imp += val
-            else:
-                row_imp += val
-            if o.normalized_qty_tonnes is not None:
-                norm_tonnes_sum += o.normalized_qty_tonnes
-                has_tonnes = True
-            if o.mirror_reported_usd is not None:
-                mirror_sum += o.mirror_reported_usd
-                has_mirror = True
-
-        total_imp = china_imp + row_imp
-        china_share = round((china_imp / total_imp) * 100.0, 1) if total_imp > 0.0 else None
-        unit_val = (
-            round(total_imp / norm_tonnes_sum, 2)
-            if has_tonnes and norm_tonnes_sum > 0.0 and total_imp > 0.0
-            else None
+        canonical = compute_canonical_hs_import_summary(
+            obs_list, hs_code, prefer_live=True
         )
-
-        total_exp: float | None = None
-        trade_balance: float | None = None
-        if exports_latest:
-            total_exp = round(sum(o.import_value_usd or 0.0 for o in exports_latest), 2)
-            trade_balance = round(total_exp - total_imp, 2)
+        assert canonical is not None
+        latest_period = canonical.latest_period
+        partner_imp_map = canonical.partner_import_map
+        china_imp = canonical.china_import_usd
+        row_imp = canonical.rest_of_world_import_usd
+        total_imp = canonical.total_import_usd
+        china_share = canonical.china_share_pct
+        norm_tonnes_sum = canonical.normalized_import_tonnes or 0.0
+        has_tonnes = canonical.normalized_import_tonnes is not None
+        unit_val = canonical.unit_value_usd_per_t
+        total_exp = canonical.total_export_usd
+        trade_balance = canonical.trade_balance_usd
+        has_mirror = canonical.mirror_reported_usd is not None
+        mirror_sum = canonical.mirror_reported_usd or 0.0
 
         partner_keys = set(partner_imp_map.keys())
         if not partner_imp_map or total_imp <= 0.0:

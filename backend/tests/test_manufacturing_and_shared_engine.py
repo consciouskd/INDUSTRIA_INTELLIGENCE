@@ -130,7 +130,7 @@ def test_shared_pipeline_connects_agents_1_2_3_into_material_chain() -> None:
     assert any("99.5" in w for w in c_data["boundary_warnings"])
 
     # Observatory endpoint surfaces runs across all 3 agents cleanly
-    all_runs = client.get("/api/v1/agents/runs").json()
+    all_runs = client.get("/api/v1/agents/runs").json()["items"]
     assert {r["agent_id"] for r in all_runs} >= {
         "import_intelligence",
         "advanced_recycling",

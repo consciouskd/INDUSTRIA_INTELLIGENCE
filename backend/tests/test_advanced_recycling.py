@@ -54,7 +54,8 @@ def test_agent2_run_is_idempotent_and_lists_in_observatory_runs() -> None:
 
     runs = client.get("/api/v1/agents/runs?agent_id=advanced_recycling")
     assert runs.status_code == 200
-    assert len(runs.json()) == 2
+    assert runs.json()["total"] == 2
+    assert len(runs.json()["items"]) == 2
 
     routes_resp = client.get("/api/v1/recycling/routes?vertical=li_ion_lfp")
     assert routes_resp.status_code == 200

@@ -45,6 +45,7 @@ from app.services.agent_store import (
     persist_graph_agent_batch,
 )
 from app.services.scoring import DimensionInput, evaluate_opportunity_score
+from app.services.trade_analytics import compute_canonical_hs_import_summary
 from app.services.trade_store import (
     load_agent_runs_from_db,
     load_findings_from_db,
@@ -149,35 +150,22 @@ def _extract_hs_exposures(
     observations: list[TradeObservationSchema],
     hs_codes: list[str],
 ) -> list[ImportExposureSnapshotSchema]:
-    """Build verified HS import dependency snapshots preferring live non-illustrative periods."""
+    """Build verified HS import dependency snapshots via the canonical Agent 1 summary."""
     snapshots: list[ImportExposureSnapshotSchema] = []
     for code in hs_codes:
-        matching = [
-            o
-            for o in observations
-            if o.hs_code == code and not o.origin_country.casefold().startswith("world")
-        ]
-        if not matching:
+        summary = compute_canonical_hs_import_summary(observations, code, prefer_live=True)
+        if summary is None:
             continue
-        live_rows = [o for o in matching if not o.is_illustrative]
-        pool = live_rows or matching
-        target_period = sorted({o.period for o in pool}, reverse=True)[0]
-        period_rows = [o for o in pool if o.period == target_period]
-
-        total_usd = sum(o.import_value_usd or 0.0 for o in period_rows)
-        china_usd = sum(o.import_value_usd or 0.0 for o in period_rows if o.is_china)
-        china_pct = round((china_usd / total_usd) * 100.0, 1) if total_usd > 0 else None
-        rep = period_rows[0]
         snapshots.append(
             ImportExposureSnapshotSchema(
                 hs_code=code,
-                commodity_name=rep.commodity_name,
-                period=target_period,
-                total_import_usd_million=round(total_usd / 1_000_000.0, 2),
-                china_import_usd_million=round(china_usd / 1_000_000.0, 2),
-                china_share_pct=china_pct,
-                source_id=rep.source_id,
-                is_illustrative=rep.is_illustrative,
+                commodity_name=summary.commodity_name,
+                period=summary.latest_period,
+                total_import_usd_million=round(summary.total_import_usd / 1_000_000.0, 2),
+                china_import_usd_million=round(summary.china_import_usd / 1_000_000.0, 2),
+                china_share_pct=summary.china_share_pct,
+                source_id=summary.source_id,
+                is_illustrative=summary.is_illustrative,
             )
         )
     return snapshots
@@ -255,6 +243,13 @@ def _build_manufacturing_candidates(
     src_map = {s.source_id: s for s in MANUFACTURING_SOURCES}
     exposures_2836_2825 = _extract_hs_exposures(trade_obs, ["28369100", "28252000"])
     exposures_8507 = _extract_hs_exposures(trade_obs, ["85076000"])
+    exp_8507 = exposures_8507[0] if exposures_8507 else None
+    exp_8507_note = (
+        f"HS 85076000 {exp_8507.period}: ${exp_8507.total_import_usd_million:,.2f}M imports "
+        f"({exp_8507.china_share_pct}% China share)"
+        if exp_8507 is not None
+        else "HS 85076000 battery cell/pack imports"
+    )
     feedstock_inputs = _extract_agent2_feedstock_inputs(recycling_routes)
 
     li_refining_feed = [f for f in feedstock_inputs if f.route_id == "route-li-hydromet-commercial"]
@@ -341,7 +336,7 @@ def _build_manufacturing_candidates(
             "product_name": "Iron Phosphate (FePO4) & Cathode Precursor (pCAM) Synthesis",
             "title": "Domestic FePO4 & Battery Cathode Precursor (pCAM) Manufacturing",
             "sector": "Battery Materials & Specialty Chemicals",
-            "hs_codes": ["28369100"],
+            "hs_codes": ["28369100", "28252000"],
             "exposures": exposures_2836_2825,
             "circular_inputs": li_refining_feed,
             "demand": (
@@ -434,8 +429,7 @@ def _build_manufacturing_candidates(
             "exposures": exposures_8507,
             "circular_inputs": all_battery_feeds,
             "demand": (
-                "Directly targets India's largest battery import bottleneck (HS 85076000; verified "
-                "live UN Comtrade CY2024 imports exceed $2.79B with 91.3% China concentration)."
+                f"Directly targets India's largest battery import bottleneck ({exp_8507_note})."
             ),
             "incumbents": [
                 "PLI ACC awardees & announced Indian GWh cell fabs commissioning phased lines",

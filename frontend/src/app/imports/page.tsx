@@ -411,7 +411,7 @@ export default function ImportFlowExplorerPage() {
                   <AlertTriangle className="h-4 w-4 text-[var(--semantic-import-exposure)]" aria-hidden="true" />
                   {state.data.has_live_data
                     ? "Mixed Live UN Comtrade (CY) + Illustrative Snapshot (FY) — filter by single period for apples-to-apples totals."
-                    : "Illustrative Phase 2 Snapshot — click 'Fetch Live UN Comtrade (CY2024)' above to ingest real official UN data."}
+                    : "Illustrative Fallback Snapshot — click 'Fetch Live UN Comtrade (CY2024)' above to ingest real official UN data."}
                 </span>
               </div>
             )}
@@ -699,12 +699,16 @@ export default function ImportFlowExplorerPage() {
                         </td>
                         <td className="px-3 py-2.5 font-mono">
                           {item.total_import_usd !== null
-                            ? `$${(item.total_import_usd / 1e6).toFixed(1)}M`
+                            ? item.total_import_usd > 0 && item.total_import_usd < 100_000
+                              ? `$${Math.round(item.total_import_usd).toLocaleString("en-US")}`
+                              : `$${(item.total_import_usd / 1e6).toFixed(1)}M`
                             : "unknown"}
                         </td>
                         <td className="px-3 py-2.5 font-mono">
                           {item.total_export_usd !== null
-                            ? `$${(item.total_export_usd / 1e6).toFixed(1)}M`
+                            ? item.total_export_usd > 0 && item.total_export_usd < 100_000
+                              ? `$${Math.round(item.total_export_usd).toLocaleString("en-US")}`
+                              : `$${(item.total_export_usd / 1e6).toFixed(1)}M`
                             : "unknown"}
                         </td>
                         <td className="px-3 py-2.5 font-mono font-semibold">

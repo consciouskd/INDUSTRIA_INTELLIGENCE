@@ -18,8 +18,8 @@ import { AppShell } from "@/components/AppShell";
 import { FreshnessBadge } from "@/components/SemanticBadge";
 import { EmptyState, ErrorState, LoadingState } from "@/components/StateFeedback";
 import {
-  fetchAgentRuns,
-  fetchFindings,
+  fetchAgentRunsPage,
+  fetchFindingsPage,
   fetchIbmMineralsStatus,
   fetchMineralsMatrix,
   fetchPolicyRegulations,
@@ -37,13 +37,13 @@ import {
   syncUsgsMinerals,
 } from "@/lib/api";
 import type {
-  AgentRunRecord,
+  AgentRunsPageResponse,
   DeduplicationReport,
   DuplicateCluster,
-  EvidenceFinding,
   ExternalSourceRegistryItem,
   ExternalSyncRunItem,
   FindingStatus,
+  FindingsPageResponse,
   IbmMineralsStatusResponse,
   MineralSupplyMatrixResponse,
   PolicyAuthority,
@@ -56,9 +56,9 @@ type ObservatoryState =
   | { kind: "loading" }
   | {
       kind: "ready";
-      findings: EvidenceFinding[];
+      findingsPage: FindingsPageResponse;
       sources: SourceRecord[];
-      runs: AgentRunRecord[];
+      runsPage: AgentRunsPageResponse;
       duplicates: DeduplicationReport;
       registry: ExternalSourceRegistryItem[];
       syncRuns: ExternalSyncRunItem[];
@@ -86,6 +86,9 @@ export default function AgentObservatoryPage() {
   const [state, setState] = useState<ObservatoryState>({ kind: "loading" });
   const [agentFilter, setAgentFilter] = useState<string>("all");
   const [statusFilter, setStatusFilter] = useState<string>("all");
+  const [findingSearch, setFindingSearch] = useState<string>("");
+  const [findingsPageNum, setFindingsPageNum] = useState<number>(1);
+  const [runsPageNum, setRunsPageNum] = useState<number>(1);
   const [runningAgent, setRunningAgent] = useState<string | null>(null);
   const [actionMsg, setActionMsg] = useState<string | null>(null);
   const [conflictsOnly, setConflictsOnly] = useState(false);
@@ -109,12 +112,12 @@ export default function AgentObservatoryPage() {
   );
 
   const loadData = useCallback(async () => {
-    setState({ kind: "loading" });
+    setState((prev) => (prev.kind === "ready" ? prev : { kind: "loading" }));
     try {
       const [
-        findings,
+        findingsPage,
         sources,
-        runs,
+        runsPage,
         duplicates,
         registry,
         syncRuns,
@@ -122,9 +125,20 @@ export default function AgentObservatoryPage() {
         mineralsMatrix,
         ibmStatus,
       ] = await Promise.all([
-        fetchFindings(),
+        fetchFindingsPage({
+          page: findingsPageNum,
+          pageSize: 12,
+          agentId: agentFilter,
+          status: statusFilter,
+          conflictsOnly,
+          search: findingSearch,
+        }),
         fetchSources(),
-        fetchAgentRuns(),
+        fetchAgentRunsPage({
+          page: runsPageNum,
+          pageSize: 10,
+          agentId: agentFilter,
+        }),
         fetchWorkspaceDuplicates(),
         fetchSourceRegistry(),
         fetchSyncRuns(undefined, 15),
@@ -134,9 +148,9 @@ export default function AgentObservatoryPage() {
       ]);
       setState({
         kind: "ready",
-        findings,
+        findingsPage,
         sources,
-        runs,
+        runsPage,
         duplicates,
         registry,
         syncRuns,
@@ -150,7 +164,7 @@ export default function AgentObservatoryPage() {
         message: error instanceof Error ? error.message : "Failed to load observatory data.",
       });
     }
-  }, []);
+  }, [agentFilter, conflictsOnly, findingSearch, findingsPageNum, runsPageNum, statusFilter]);
 
   useEffect(() => {
     void loadData();
@@ -294,20 +308,13 @@ export default function AgentObservatoryPage() {
 
   const visibleRuns = useMemo(() => {
     if (state.kind !== "ready") return [];
-    return agentFilter === "all"
-      ? state.runs
-      : state.runs.filter((r) => r.agent_id === agentFilter);
-  }, [state, agentFilter]);
+    return state.runsPage.items;
+  }, [state]);
 
   const visibleFindings = useMemo(() => {
     if (state.kind !== "ready") return [];
-    return state.findings.filter((f) => {
-      if (agentFilter !== "all" && f.agent_id !== agentFilter) return false;
-      if (statusFilter !== "all" && f.status !== statusFilter) return false;
-      if (conflictsOnly && f.conflicts.length === 0) return false;
-      return true;
-    });
-  }, [state, agentFilter, statusFilter, conflictsOnly]);
+    return state.findingsPage.items;
+  }, [state]);
 
   const visibleSources = useMemo(() => {
     if (state.kind !== "ready") return [];
@@ -332,7 +339,7 @@ export default function AgentObservatoryPage() {
           </div>
           <span className="inline-flex items-center gap-1.5 rounded-full border border-[var(--border-hairline)] bg-[var(--bg-surface)] px-3 py-1 text-xs font-medium text-[var(--text-secondary)]">
             <Activity className="h-3.5 w-3.5" aria-hidden="true" />
-            Phase 1 Fixture Trail Active
+            Governance &amp; Ingestion Audit Trail
           </span>
         </header>
 
@@ -354,20 +361,26 @@ export default function AgentObservatoryPage() {
               <div className="flex flex-wrap items-center justify-between gap-3">
                 <h2 className="flex items-center gap-2 text-base font-semibold text-[var(--text-primary)]">
                   <Activity className="h-4 w-4 text-[var(--semantic-emerging)]" aria-hidden="true" />
-                  Runtime Agent Execution Trail ({visibleRuns.length})
+                  Runtime Agent Execution Trail ({state.runsPage.total})
                 </h2>
 
                 <div className="flex flex-wrap items-center gap-2">
                   <select
                     aria-label="Filter observatory by runtime agent"
                     value={agentFilter}
-                    onChange={(e) => setAgentFilter(e.target.value)}
+                    onChange={(e) => {
+                      setAgentFilter(e.target.value);
+                      setFindingsPageNum(1);
+                      setRunsPageNum(1);
+                    }}
                     className="rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-surface)] px-2.5 py-1.5 text-xs text-[var(--text-primary)]"
                   >
-                    <option value="all">All Agents (1, 2, 3)</option>
-                    <option value="import_intelligence">Agent 1: Import Intelligence</option>
-                    <option value="advanced_recycling">Agent 2: Advanced Recycling</option>
-                    <option value="manufacturing_opportunity">Agent 3: Manufacturing Opportunity</option>
+                    <option value="all">All Agents</option>
+                    {state.findingsPage.summary_counts.agent_ids.map((aid) => (
+                      <option key={aid} value={aid}>
+                        {aid}
+                      </option>
+                    ))}
                   </select>
 
                   <button
@@ -413,7 +426,7 @@ export default function AgentObservatoryPage() {
                 </div>
               ) : (
                 <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
-                  {visibleRuns.slice(0, 8).map((run) => (
+                  {visibleRuns.map((run) => (
                     <article
                       key={run.run_id}
                       className="rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-surface)] p-4 text-xs"
@@ -440,19 +453,71 @@ export default function AgentObservatoryPage() {
                   ))}
                 </div>
               )}
+
+              {state.runsPage.total_pages > 1 && (
+                <div className="flex items-center justify-between rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-surface)] px-3 py-2 text-xs">
+                  <span className="text-[var(--text-secondary)]">
+                    Runs page <strong className="text-[var(--text-primary)]">{state.runsPage.page}</strong> of{" "}
+                    <strong className="text-[var(--text-primary)]">{state.runsPage.total_pages}</strong> (
+                    {state.runsPage.total} total)
+                  </span>
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      disabled={!state.runsPage.has_prev}
+                      onClick={() => setRunsPageNum((p) => Math.max(1, p - 1))}
+                      className="rounded border border-[var(--border-hairline)] px-2.5 py-1 font-medium disabled:opacity-40"
+                    >
+                      Previous
+                    </button>
+                    <button
+                      type="button"
+                      disabled={!state.runsPage.has_next}
+                      onClick={() => setRunsPageNum((p) => p + 1)}
+                      className="rounded border border-[var(--border-hairline)] px-2.5 py-1 font-medium disabled:opacity-40"
+                    >
+                      Next
+                    </button>
+                  </div>
+                </div>
+              )}
             </section>
 
             <section aria-label="Structured findings and conflicts" className="space-y-4">
               <div className="flex flex-wrap items-center justify-between gap-3">
-                <h2 className="flex items-center gap-2 text-base font-semibold text-[var(--text-primary)]">
-                  <FileWarning className="h-4 w-4 text-[var(--semantic-import-exposure)]" aria-hidden="true" />
-                  Structured Findings &amp; Human Review ({visibleFindings.length})
-                </h2>
+                <div>
+                  <h2 className="flex items-center gap-2 text-base font-semibold text-[var(--text-primary)]">
+                    <FileWarning className="h-4 w-4 text-[var(--semantic-import-exposure)]" aria-hidden="true" />
+                    Structured Findings &amp; Human Review ({state.findingsPage.total} matching /{" "}
+                    {state.findingsPage.summary_counts.total_all} total)
+                  </h2>
+                  <p className="mt-1 flex flex-wrap gap-3 text-[11px] text-[var(--text-secondary)]">
+                    <span>Validated: {state.findingsPage.summary_counts.validated}</span>
+                    <span>Needs validation: {state.findingsPage.summary_counts.needs_validation}</span>
+                    <span>Conflicts: {state.findingsPage.summary_counts.conflicts}</span>
+                    <span>Live: {state.findingsPage.summary_counts.live}</span>
+                    <span>Illustrative: {state.findingsPage.summary_counts.illustrative}</span>
+                  </p>
+                </div>
                 <div className="flex flex-wrap items-center gap-3">
+                  <input
+                    type="search"
+                    aria-label="Search findings by ID, title or claim"
+                    value={findingSearch}
+                    onChange={(e) => {
+                      setFindingSearch(e.target.value);
+                      setFindingsPageNum(1);
+                    }}
+                    placeholder="Search ID, mineral, HS..."
+                    className="rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-surface)] px-2.5 py-1.5 text-xs text-[var(--text-primary)]"
+                  />
                   <select
                     aria-label="Filter findings by review status"
                     value={statusFilter}
-                    onChange={(e) => setStatusFilter(e.target.value)}
+                    onChange={(e) => {
+                      setStatusFilter(e.target.value);
+                      setFindingsPageNum(1);
+                    }}
                     className="rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-surface)] px-2.5 py-1.5 text-xs text-[var(--text-primary)]"
                   >
                     <option value="all">All Statuses</option>
@@ -466,7 +531,10 @@ export default function AgentObservatoryPage() {
                     <input
                       type="checkbox"
                       checked={conflictsOnly}
-                      onChange={(e) => setConflictsOnly(e.target.checked)}
+                      onChange={(e) => {
+                        setConflictsOnly(e.target.checked);
+                        setFindingsPageNum(1);
+                      }}
                       className="h-4 w-4 rounded border-stone-300"
                     />
                     Show conflicting claims only
@@ -477,10 +545,12 @@ export default function AgentObservatoryPage() {
               {visibleFindings.length === 0 ? (
                 <EmptyState
                   title="No matching findings"
-                  description="Reset the status or conflict filters to view all structured findings."
+                  description="Reset the status, search, or conflict filters to view all structured findings."
                   onReset={() => {
                     setConflictsOnly(false);
                     setStatusFilter("all");
+                    setFindingSearch("");
+                    setFindingsPageNum(1);
                   }}
                 />
               ) : (
@@ -559,7 +629,7 @@ export default function AgentObservatoryPage() {
                                 className="rounded border border-[var(--border-hairline)] bg-[var(--bg-surface)] px-2 py-1 text-xs text-[var(--text-primary)]"
                               >
                                 <option value="">Supersede replacement (only if superseding)...</option>
-                                {state.findings
+                                {state.findingsPage.items
                                   .filter((other) => other.finding_id !== finding.finding_id)
                                   .map((other) => (
                                     <option key={other.finding_id} value={other.finding_id}>
@@ -625,6 +695,40 @@ export default function AgentObservatoryPage() {
                       </article>
                     );
                   })}
+                </div>
+              )}
+
+              {state.findingsPage.total_pages > 1 && (
+                <div className="flex items-center justify-between rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-surface)] px-3 py-2 text-xs">
+                  <span className="text-[var(--text-secondary)]">
+                    Findings page{" "}
+                    <strong className="text-[var(--text-primary)]">
+                      {state.findingsPage.page}
+                    </strong>{" "}
+                    of{" "}
+                    <strong className="text-[var(--text-primary)]">
+                      {state.findingsPage.total_pages}
+                    </strong>{" "}
+                    ({state.findingsPage.total} matching)
+                  </span>
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      disabled={!state.findingsPage.has_prev}
+                      onClick={() => setFindingsPageNum((p) => Math.max(1, p - 1))}
+                      className="rounded border border-[var(--border-hairline)] px-2.5 py-1 font-medium disabled:opacity-40"
+                    >
+                      Previous
+                    </button>
+                    <button
+                      type="button"
+                      disabled={!state.findingsPage.has_next}
+                      onClick={() => setFindingsPageNum((p) => p + 1)}
+                      className="rounded border border-[var(--border-hairline)] px-2.5 py-1 font-medium disabled:opacity-40"
+                    >
+                      Next
+                    </button>
+                  </div>
                 </div>
               )}
             </section>
